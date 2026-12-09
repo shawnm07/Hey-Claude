@@ -1,0 +1,21 @@
+{
+  "name": "Timer status",
+  "description": "Say which timers are running, or how much time is left on one (by its label).",
+  "triggers": [
+    "(?:what|which) timers? (?:do i have|have i got|are (?:set|running|going|on))(?: right now)?",
+    "(?:do i have|are there|is there) (?:any |a )?timers?(?: set| running| going| on)?(?: right now)?",
+    "(?:list|check|read)(?: me)?(?: my| all| all my| the)? timers",
+    "(?:how much time|how long)(?: is| do i have| have i got| is there)? (?:left|remaining)(?: (?:on|for|in) (?:my |the )?timer)?",
+    "(?:how much time|how long)(?: is| do i have| have i got| is there)? (?:left|remaining) (?:on|for|in) (?:my |the )?{label} timer",
+    "how long (?:until|till|before) (?:my |the )?timer (?:goes off|is done|ends|rings|finishes)",
+    "how long (?:until|till|before) (?:my |the )?{label} timer (?:goes off|is done|ends|rings|finishes)",
+    "(?:what'?s|check)(?: on)? (?:my |the )?timers?",
+    "(?:what'?s|check)(?: on)? (?:my |the )?{label} timer",
+    "time left|how long left"
+  ],
+  "script": "run.py",
+  "args": ["{label}"],
+  "reply": "{output} [keep]",
+  "approval": false,
+  "timeout": 10
+}

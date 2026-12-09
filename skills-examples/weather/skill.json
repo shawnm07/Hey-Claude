@@ -1,0 +1,23 @@
+{
+  "name": "Weather",
+  "description": "Today's or tomorrow's weather where you live (set your city in config.json; see config.example.json).",
+  "triggers": [
+    "(?:what'?s|what is|how'?s|how is|check) (?:the )?weather(?: like)?(?: (?:outside|today|right now))?",
+    "(?:what'?s|what is|how'?s|how is) (?:the )?weather(?: going to be| gonna be)?(?: like)? {day}",
+    "weather {day}",
+    "(?:the )?weather",
+    "(?:is it|will it be) (?:cold|hot|warm|nice) (?:outside |out )?{day}"
+  ],
+  "params": {
+    "day": {
+      "type": "word"
+    }
+  },
+  "script": "run.ps1",
+  "args": [
+    "{day}"
+  ],
+  "reply": "[keep] {output}",
+  "approval": false,
+  "timeout": 15
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Previous track",
+  "description": "Send the Previous track media key.",
+  "triggers": ["(?:previous|last)(?: track| song)?","go back(?: a| one)?(?: track| song)?","(?:play )?(?:the )?(?:previous|last) (?:track|song|one)","play (?:the )?song again"],
+  "script": "run.ps1",
+  "args": ["177"],
+  "reply": "[silent] Previous track.",
+  "approval": false,
+  "timeout": 10
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Maximize chat window",
+  "description": "Open the Hey Claude chat window if needed and maximize it.",
+  "triggers": [
+    "(?:maximi[sz]e|full ?screen|make) (?:yourself|your (?:chat )?window|the (?:hey claude )?chat(?: window)?)(?: (?:full ?screen|bigger))?",
+    "(?:maximi[sz]e|full ?screen|expand) (?:the )?(?:hey claude|claude) chat(?: window)?",
+    "(?:go )?full ?screen yourself"
+  ],
+  "script": "run.ps1",
+  "args": [],
+  "reply": "[silent] Maximized chat.",
+  "approval": false,
+  "timeout": 20
+}

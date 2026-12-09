@@ -1,0 +1,4 @@
+*{margin:0;box-sizing:border-box}
+:root{--cream:#f5f0e6;--paper:#faf7f1;--ink:#1f1e1d;--muted:#6b665e;--coral:#d97757;--rust:#b5523a;--line:#e3dccd}
+html,body{background:var(--cream);color:var(--ink);font-family:"Segoe UI Variable Text","Segoe UI",sans-serif;overflow:hidden}
+.serif{font-family:Georgia,"Sitka Display",serif}

@@ -1,0 +1,15 @@
+{
+  "name": "CapsLock",
+  "description": "Turn CapsLock on or off.",
+  "triggers": [
+    "(?:turn|switch|set|put) {state} (?:the |my )?caps ?lock",
+    "(?:turn|switch|set|put) (?:the |my )?caps ?lock {state}",
+    "caps ?lock {state}"
+  ],
+  "params": {"state": {"type": "word"}},
+  "script": "run.ps1",
+  "args": ["{state}"],
+  "reply": "CapsLock is now {output}.",
+  "approval": false,
+  "timeout": 10
+}

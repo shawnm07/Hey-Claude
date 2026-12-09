@@ -1,0 +1,15 @@
+{
+  "name": "Spotify search",
+  "description": "Open a Spotify search for a song, artist, album or playlist.",
+  "triggers": [
+    "(?:search|look) (?:for )?{q} (?:on|in) spotify",
+    "spotify search (?:for )?{q}",
+    "find {q} (?:on|in) spotify"
+  ],
+  "params": {"q": {"type": "text"}},
+  "script": "run.ps1",
+  "args": ["{q}"],
+  "reply": "Searching Spotify for {q}.",
+  "approval": false,
+  "timeout": 10
+}

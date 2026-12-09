@@ -1,0 +1,13 @@
+{
+  "name": "Spotify to laptop",
+  "description": "Transfer Spotify playback to this laptop's Spotify app.",
+  "triggers": [
+    "(?:switch|move|transfer|send|change|put|cast|play) (?:spotify|the music|music|my music|playback|the song|this song|it|the audio) (?:back )?(?:to|on|onto) (?:my |the |this )?(?:laptop|computer|pc)",
+    "(?:switch|move|transfer) (?:spotify |playback |the music )?(?:back )?to (?:my |this )?(?:laptop|computer|pc)"
+  ],
+  "script": "run.py",
+  "args": [],
+  "reply": "[silent] {output}",
+  "approval": false,
+  "timeout": 20
+}

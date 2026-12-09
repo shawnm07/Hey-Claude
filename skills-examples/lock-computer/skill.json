@@ -1,0 +1,13 @@
+{
+  "name": "Lock computer",
+  "description": "Lock the computer, same as pressing Windows+L.",
+  "triggers": [
+    "lock (?:my |the )?(?:computer|laptop|pc|screen|workstation)(?: now)?",
+    "lock it(?: now)?",
+    "lock"
+  ],
+  "script": "run.ps1",
+  "reply": "[silent] Locked.",
+  "approval": false,
+  "timeout": 10
+}

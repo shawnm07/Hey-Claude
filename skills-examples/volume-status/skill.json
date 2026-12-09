@@ -1,0 +1,15 @@
+{
+  "name": "Volume and output device",
+  "description": "Say which audio device is playing right now and its current volume, read live.",
+  "triggers": [
+    "(?:what(?:'s| is)|check) (?:the |my )?(?:current )?(?:volume|volume level|sound level)(?: at| right now| now)?",
+    "how (?:loud|high) is (?:the |my )?(?:volume|sound|music)(?: right now| now)?",
+    "(?:what|which) (?:audio |sound |output )?(?:device|speaker|output)(?: am i| is it| is audio| is sound| is the audio| is the sound)?(?: on| using| playing (?:on|through|from))?(?: right now| now)?",
+    "where is (?:the )?(?:audio|sound|music) (?:playing|going)(?: right now| now)?"
+  ],
+  "script": "run.ps1",
+  "args": [],
+  "reply": "{output}",
+  "approval": false,
+  "timeout": 10
+}

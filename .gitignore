@@ -10,6 +10,7 @@ backups/
 
 # Private: everything personal stays on this computer and is never published
 workspace/CLAUDE.md
+workspace/instructions.md
 workspace/memory/
 workspace/conversations/
 workspace/screen/
@@ -24,6 +25,7 @@ headsup/
 duck-state.json
 skills-examples/**/config.json
 skills-examples/**/token.json
+skills-examples/**/library.json
 
 # Upload copy of the installer skill (rebuilt from installer-skill/)
 installer-skill/*.zip
@@ -46,3 +48,9 @@ workspace/.selfedit-grant
 workspace/chat-window.json
 workspace/uploads/
 workspace/model-versions.json
+
+# Helper libraries Hey Claude installs for itself (pip --target)
+workspace/tools-libs/
+# Working folders of the stuck-task and approval judges
+watchdog/
+workspace/watchdog/

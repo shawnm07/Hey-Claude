@@ -1,0 +1,15 @@
+{
+  "name": "Spotify now playing",
+  "description": "Say what song is playing in Spotify, read from its window title.",
+  "triggers": [
+    "what(?:'s| is) (?:currently )?playing(?: on spotify)?",
+    "what song is (?:this|playing)(?: on spotify)?",
+    "what(?:'s| is) this song",
+    "(?:spotify )?now playing"
+  ],
+  "script": "run.ps1",
+  "args": [],
+  "reply": "{output}",
+  "approval": false,
+  "timeout": 10
+}

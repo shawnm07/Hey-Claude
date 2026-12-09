@@ -1,0 +1,12 @@
+{
+  "name": "Hibernate",
+  "description": "Hibernate the computer right away.",
+  "triggers": [
+    "hibernate(?: (?:my |the )?(?:computer|laptop|pc))?(?: now)?",
+    "put (?:my |the )?(?:computer|laptop|pc) (?:in|into|to) hibernat(?:e|ion)(?: now)?"
+  ],
+  "script": "run.ps1",
+  "reply": "[silent] Hibernating.",
+  "approval": false,
+  "timeout": 10
+}

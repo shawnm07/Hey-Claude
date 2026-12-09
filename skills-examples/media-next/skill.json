@@ -1,0 +1,10 @@
+{
+  "name": "Next track",
+  "description": "Send the Next track media key.",
+  "triggers": ["(?:skip|next)(?: the)?(?: this)?(?: track| song| one)?","skip(?:ped)?(?: this)? (?:track|song|one)","(?:play )?(?:the )?next (?:track|song)"],
+  "script": "run.ps1",
+  "args": ["176"],
+  "reply": "[silent] Next track.",
+  "approval": false,
+  "timeout": 10
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Play or pause",
+  "description": "Send the Play or pause media key.",
+  "triggers": ["(?:pause|resume|unpause)(?: the)?(?: music| song| track| media| video| playback)?","(?:play|stop)(?: the)? (?:music|song|track|media|playback)","pause (?:it|that)","play|stop|toggle (?:music|playback)"],
+  "script": "run.ps1",
+  "args": ["179"],
+  "reply": "[silent] Play pause.",
+  "approval": false,
+  "timeout": 10
+}

@@ -1,0 +1,15 @@
+{
+  "name": "NumLock",
+  "description": "Turn NumLock on or off.",
+  "triggers": [
+    "(?:turn|switch|set|put) {state} (?:the |my )?num ?lock",
+    "(?:turn|switch|set|put) (?:the |my )?num ?lock {state}",
+    "num ?lock {state}"
+  ],
+  "params": {"state": {"type": "word"}},
+  "script": "run.ps1",
+  "args": ["{state}"],
+  "reply": "NumLock is now {output}.",
+  "approval": false,
+  "timeout": 10
+}

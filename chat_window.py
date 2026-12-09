@@ -14,7 +14,9 @@ listener's clock engine notices and does the ringing.
   here -> Hey Claude: {"t": "ready"} / {"t": "action", "a": [...]} / {"t": "visible", "on": bool, "fg": bool}
 
 The window has a normal Windows frame, so maximize, minimize, Aero Snap and dragging work like any window. The
-X only hides it. Like the pill, it is excluded from screenshots (WDA_EXCLUDEFROMCAPTURE).
+X only hides it. Every time it opens it slides down from the top-center of the primary screen at its default
+size (like the old chat), whatever size or place it had before; closing slides it back up. Like the pill, it is
+excluded from screenshots (WDA_EXCLUDEFROMCAPTURE).
 """
 import base64
 import ctypes
@@ -36,8 +38,9 @@ UI = HERE / "chatui" / "index.html"
 WORKSPACE = HERE / "workspace"
 UPLOADS = WORKSPACE / "uploads"
 CONV_DIR = WORKSPACE / "conversations"
-GEOMETRY = WORKSPACE / "chat-window.json"          # last size / position / maximized
 MAX_UPLOAD = 25 * 1024 * 1024
+DEFAULT_W, DEFAULT_H = 560, 720                    # opening size (scaled for the screen's DPI)
+OPEN_S, CLOSE_S = 0.26, 0.18                       # slide down / up (same as the old chat and the pill)
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 u32.GetForegroundWindow.restype = wt.HWND
@@ -49,6 +52,42 @@ u32.IsZoomed.argtypes = [wt.HWND]
 u32.BringWindowToTop.argtypes = [wt.HWND]
 u32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
 u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+u32.GetWindowLongW.restype = ctypes.c_long
+u32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+u32.GetDpiForWindow.argtypes = [wt.HWND]
+u32.GetDpiForWindow.restype = wt.UINT
+u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+
+
+class _MI(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+
+class _WP(ctypes.Structure):
+    _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT), ("ptMinPosition", wt.POINT),
+                ("ptMaxPosition", wt.POINT), ("rcNormalPosition", wt.RECT)]
+
+
+def primary_areas():
+    mi = _MI(); mi.cbSize = ctypes.sizeof(_MI)
+    u32.MonitorFromPoint.restype = wt.HMONITOR
+    u32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
+    u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(_MI)]
+    u32.GetMonitorInfoW(u32.MonitorFromPoint(wt.POINT(0, 0), 1), ctypes.byref(mi))
+    return mi.rcMonitor, mi.rcWork
+
+
+_dwm = ctypes.WinDLL("dwmapi")
+
+
+def ease_out(t):
+    return 1 - (1 - t) ** 3
+
+
+def ease_in(t):
+    return t * t * t
 
 
 def log(msg):
@@ -245,11 +284,10 @@ class App:
         self.slock = threading.Lock()
         self.page_ready, self.backlog = False, []
         self.hwnd, self.prev_fg, self.visible, self.theme = None, None, False, {}
-        geo = self.load_geometry()
+        self.anim_lock, self.anim_gen, self.closing = threading.Lock(), 0, False
         self.window = webview.create_window(
-            "Hey Claude", url=str(UI), js_api=Api(self), width=geo["w"], height=geo["h"], x=geo.get("x"),
-            y=geo.get("y"), min_size=(380, 440), hidden=True, background_color="#262624", text_select=True)
-        self.maximize_next = bool(geo.get("max"))
+            "Hey Claude", url=str(UI), js_api=Api(self), width=DEFAULT_W, height=DEFAULT_H, x=-32000, y=-32000,
+            min_size=(380, 440), hidden=True, background_color="#18181b", text_select=True)
         ev = self.window.events
         ev.closing += self.on_closing
         ev.minimized += lambda: self.report()
@@ -285,7 +323,6 @@ class App:
         elif t == "toggle":
             self.toggle()
         elif t == "quit":
-            self.save_geometry()
             os._exit(0)
         else:
             if t == "theme":
@@ -346,7 +383,7 @@ class App:
         try:
             v = ctypes.c_int(1 if dark else 0)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(wt.HWND(self.hwnd), 20, ctypes.byref(v), 4)
-            bg = (self.theme.get("bg") or ("#262624" if dark else "#faf9f5")).lstrip("#")
+            bg = (self.theme.get("bg") or ("#18181b" if dark else "#fafafa")).lstrip("#")
             r, g, b = int(bg[0:2], 16), int(bg[2:4], 16), int(bg[4:6], 16)
             cap = ctypes.c_int(r | (g << 8) | (b << 16))                 # caption color (Windows 11)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(wt.HWND(self.hwnd), 35, ctypes.byref(cap), 4)
@@ -376,28 +413,109 @@ class App:
                 u32.AttachThreadInput(tid, ftid, False)
         self.to_page({"t": "focus"})
 
+    # ---- opening / closing: slide down from the top-center at the default size, every time
+    def home_rect(self):
+        """(x, y_open, y_hidden, w, h) in screen pixels: top-center of the primary screen's work area."""
+        mon, work = primary_areas()
+        s = (u32.GetDpiForWindow(wt.HWND(self.hwnd)) or 96) / 96.0 if self.hwnd else 1.0
+        ww, wh = work.right - work.left, work.bottom - work.top
+        w, h = int(min(DEFAULT_W * s, ww * 0.92)), int(min(DEFAULT_H * s, wh * 0.86))
+        x = work.left + (ww - w) // 2
+        return x, work.top + int(10 * s), mon.top - h - 12, w, h
+
+    def _slide(self, x, ya, yb, w, h, dur, ease):
+        """Move the window from ya to yb (screen pixels). A newer open / close cancels this one. One step per
+        screen refresh (DwmFlush waits for the compositor), so the motion is even instead of landing on a
+        7 ms timer that beats against the display; the size is set once, so WebView2 never re-lays out mid-slide."""
+        with self.anim_lock:
+            self.anim_gen += 1
+            gen = self.anim_gen
+        hw = wt.HWND(self.hwnd)
+        u32.SetWindowPos(hw, None, x, int(ya), w, h, 0x0004 | 0x0010)                  # NOZORDER|NOACTIVATE
+        t0 = time.perf_counter()
+        while gen == self.anim_gen:
+            t = min(1.0, (time.perf_counter() - t0) / dur)
+            u32.SetWindowPos(hw, None, x, int(round(ya + (yb - ya) * ease(t))), 0, 0,
+                             0x0001 | 0x0004 | 0x0010)                                 # NOSIZE|NOZORDER|NOACTIVATE
+            if t >= 1.0:
+                return True
+            f0 = time.perf_counter()
+            try:
+                _dwm.DwmFlush()
+            except Exception:
+                pass
+            if time.perf_counter() - f0 < 0.002:                                        # no compositor wait: pace it
+                time.sleep(0.006)
+        return False
+
+    def _normalize_hidden(self, x, y, w, h):
+        """While hidden: drop maximized / minimized and put it at (x, y, w, h), so it never opens maximized or
+        where it was dragged last time."""
+        hw = wt.HWND(self.hwnd)
+        if u32.IsZoomed(hw) or u32.IsIconic(hw):
+            mon, work = primary_areas()
+            wp = _WP(); wp.length = ctypes.sizeof(_WP)
+            u32.GetWindowPlacement(hw, ctypes.byref(wp))
+            dx, dy = work.left - mon.left, work.top - mon.top                 # placement uses workspace coordinates
+            wp.flags, wp.showCmd = 0, 0                                         # SW_HIDE: stays hidden
+            wp.rcNormalPosition = wt.RECT(x - dx, y - dy, x - dx + w, y - dy + h)
+            u32.SetWindowPlacement(hw, ctypes.byref(wp))
+            u32.SetWindowLongW(hw, -16, u32.GetWindowLongW(hw, -16) & ~(0x01000000 | 0x20000000))  # MAXIMIZE|MINIMIZE
+            try:
+                self.window.restore()                    # WinForms' own state: Normal (only recorded while hidden)
+            except Exception as e:
+                log(f"restore failed: {e!r}")
+        u32.SetWindowPos(hw, None, x, y, w, h, 0x0004 | 0x0010)
+
     def show(self):
         if not self.hwnd:
             self.native_setup()
         fg = u32.GetForegroundWindow()
         if fg and fg != self.hwnd:
             self.prev_fg = fg
+        hw = wt.HWND(self.hwnd) if self.hwnd else None
+        if self.visible and self.closing and hw is not None:             # reopened while sliding away: come back
+            x, y_open, _, w, h = self.home_rect()
+            r = wt.RECT()
+            u32.GetWindowRect(hw, ctypes.byref(r))
+            self.focus()
+            self.report()
+            self._slide(x, r.top, y_open, w, h, OPEN_S, ease_out)       # (cancels the close)
+            return
+        if self.visible and hw is not None and u32.IsIconic(hw):          # minimized: open it fresh, like closed
+            self.window.hide()
+            self.visible = False
         if not self.visible:
+            x, y_open, y_hidden, w, h = self.home_rect()
+            if hw is not None:
+                self._normalize_hidden(x, y_hidden, w, h)
             self.window.show()
             self.visible = True
-            if self.maximize_next:
-                self.maximize_next = False
-                self.window.maximize()
-        if self.hwnd and u32.IsIconic(wt.HWND(self.hwnd)):
-            self.window.restore()
+            self.focus()
+            self.report()
+            if hw is not None:
+                self._slide(x, y_hidden, y_open, w, h, OPEN_S, ease_out)
+            return
         self.focus()
         self.report()
 
     def hide(self):
         if not self.visible:
             return
-        self.save_geometry()
         was_fg = self.is_fg()
+        hw = wt.HWND(self.hwnd) if self.hwnd else None
+        if hw is not None and not u32.IsZoomed(hw) and not u32.IsIconic(hw):
+            r = wt.RECT()
+            u32.GetWindowRect(hw, ctypes.byref(r))
+            mon, _ = primary_areas()
+            self.closing = True
+            try:
+                done = self._slide(r.left, r.top, mon.top - (r.bottom - r.top) - 12, r.right - r.left,
+                                   r.bottom - r.top, CLOSE_S, ease_in)
+            finally:
+                self.closing = False
+            if not done:
+                return                                 # opened again meanwhile
         self.window.hide()
         self.visible = False
         if was_fg and self.prev_fg and u32.IsWindow(self.prev_fg):
@@ -416,39 +534,6 @@ class App:
     def on_closing(self):
         threading.Thread(target=self.hide, daemon=True).start()
         return False                                   # the X hides it; Hey Claude keeps running
-
-    # ---------------------------------------------------------------- size and position
-    def load_geometry(self):
-        try:
-            g = json.loads(GEOMETRY.read_text(encoding="utf-8"))
-            if all(isinstance(g.get(k), int) for k in ("w", "h")):
-                return g
-        except Exception:
-            pass
-        return {"w": 560, "h": 760}
-
-    def save_geometry(self):
-        if not self.hwnd or not self.visible:
-            return
-        try:
-            h = wt.HWND(self.hwnd)
-            if u32.IsIconic(h):
-                return
-            maxed = bool(u32.IsZoomed(h))
-            g = {"max": maxed}
-            if not maxed:
-                r = wt.RECT()
-                u32.GetWindowRect(h, ctypes.byref(r))
-                g.update(x=r.left, y=r.top, w=self.window.width, h=self.window.height)
-            else:
-                try:
-                    g.update({k: v for k, v in json.loads(GEOMETRY.read_text(encoding="utf-8")).items()
-                              if k in ("x", "y", "w", "h")})
-                except Exception:
-                    g.update(w=560, h=760)
-            GEOMETRY.write_text(json.dumps(g), encoding="utf-8")
-        except Exception as e:
-            log(f"save_geometry failed: {e!r}")
 
     def started(self):
         for _ in range(150):                          # the WinForms form exists a moment after start

@@ -74,6 +74,13 @@ _sig(_u32.GetLastInputInfo, wt.BOOL, ctypes.POINTER(_LII))
 _sig(_u32.RegisterHotKey, wt.BOOL, wt.HWND, ctypes.c_int, wt.UINT, wt.UINT)
 _sig(_u32.GetMessageW, wt.BOOL, ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT)
 _sig(_k32.GetCurrentThreadId, wt.DWORD)
+_sig(_u32.GetWindowRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+_sig(_u32.MonitorFromWindow, wt.HMONITOR, wt.HWND, wt.DWORD)
+_sig(_u32.GetClassNameW, ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)
+_sig(_u32.WindowFromPoint, wt.HWND, wt.POINT)
+_sig(_u32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
+_sig(_u32.IsWindowVisible, wt.BOOL, wt.HWND)
+_sig(_u32.IsIconic, wt.BOOL, wt.HWND)
 
 HWND_TOPMOST = wt.HWND(-1)
 VK_F20 = 0x83
@@ -82,6 +89,7 @@ EDGE_DWELL_S = 0.10            # mouse pressed against the top-center edge this 
 EDGE_HALF_W = 170              # half-width of that edge zone (scaled)
 HOVER_EXPAND_S = 0.15          # hover the pill this long to see the latest messages
 RETRACT_S = 0.08               # the dropped pill slides away this soon after the mouse leaves
+HANDOFF_S = 0.20               # the pill dissolving as the chat slides down under it
 PEEK_CLICK_GUARD_S = 0.25      # ignore clicks right after the pill drops (aimed at a browser tab)
 
 ICON = dict(restart="\ue72c", power="\ue7e8", gear="", close="", send="", mic="", copy="", stop="",
@@ -149,6 +157,53 @@ def _work_area_at(x, y):
     mi = _MI(); mi.cbSize = ctypes.sizeof(_MI)
     _u32.GetMonitorInfoW(_u32.MonitorFromPoint(wt.POINT(int(x), int(y)), 2), ctypes.byref(mi))
     return mi.rcWork
+
+
+def _is_fullscreen(hwnd) -> bool:
+    """A full-screen app (video, game, F11 browser): no title bar and it covers its whole monitor. Maximized
+    windows keep their title bar, and the desktop / taskbar don't count."""
+    if not hwnd:
+        return False
+    buf = ctypes.create_unicode_buffer(64)
+    _u32.GetClassNameW(hwnd, buf, 64)
+    if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+        return False
+    if _u32.GetWindowLongW(hwnd, -16) & 0x00C00000 == 0x00C00000:      # WS_CAPTION
+        return False
+    r, mi = wt.RECT(), _MI()
+    mi.cbSize = ctypes.sizeof(_MI)
+    if not _u32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return False
+    _u32.GetMonitorInfoW(_u32.MonitorFromWindow(hwnd, 2), ctypes.byref(mi))
+    m = mi.rcMonitor
+    return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+
+
+def _seen_fraction(hwnd, n=7) -> float:
+    """How much of a window you can actually see, 0-1: a grid of points over it, each checked for which window is
+    on top there. 0 = hidden, minimized, off every screen or completely covered by other windows."""
+    if not hwnd:
+        return 0.0
+    hwnd = wt.HWND(int(hwnd))
+    if not _u32.IsWindow(hwnd) or not _u32.IsWindowVisible(hwnd) or _u32.IsIconic(hwnd):
+        return 0.0
+    r = wt.RECT()
+    if not _u32.GetWindowRect(hwnd, ctypes.byref(r)) or r.right - r.left < 40 or r.bottom - r.top < 40:
+        return 0.0
+    root = _u32.GetAncestor(hwnd, 2) or hwnd                          # GA_ROOT
+    w, h, seen = r.right - r.left, r.bottom - r.top, 0
+    for i in range(n):
+        for j in range(n):
+            pt = wt.POINT(int(r.left + w * (i + 0.5) / n), int(r.top + h * (j + 0.5) / n))
+            if not _u32.MonitorFromPoint(pt, 0):                       # MONITOR_DEFAULTTONULL: off every screen
+                continue
+            top = _u32.WindowFromPoint(pt)
+            if top and _u32.GetAncestor(top, 2) == root:
+                seen += 1
+    return seen / (n * n)
+
+
+CHAT_SEEN_MIN = 0.12           # this much of the web chat showing = "you can see the chat" (6 of 49 grid points)
 
 
 def _last_input():
@@ -266,7 +321,7 @@ class Hud:
     LISTEN_BG, LISTEN_EDGE = "#1a2238", "#2f4580"
     COLORS = {"listen": "#5b8cff", "think": "#f5a524", "act": "#a78bfa", "done": "#34d399",
               "error": "#f87171", "ask": "#5b8cff", "idle": "#d97757",
-              "notice": "#f5a524", "ring": "#d97757"}
+              "notice": "#f5a524", "ring": "#d97757", "mute": "#f5a524"}
     PULSING = {"listen", "think", "act", "ring"}
     STATUS_PULSING = {"listen", "think", "act"}     # listener states that take the pill over from a ring card
     ALPHA = 0.97
@@ -274,6 +329,7 @@ class Hud:
     def __init__(self, log=print, chatlog=None):
         self.log, self.chatlog = log, chatlog
         self.on_action = lambda action: None
+        self.on_mute = lambda which: None              # "unmute" / "dismiss" from the muted-audio card
         self.q: "queue.Queue" = queue.Queue()
         self.mic_level, self.prev_fg, self.chat_open, self.visible = 0.0, None, False, False
 
@@ -328,6 +384,9 @@ class Hud:
         self.status = None                      # latest (state, title, detail, kind) from the listener
         self.peek, self.peek_t0, self.expanded = False, 0.0, False
         self.hover_t0 = self.out_t0 = self.edge_t0 = self.leave_t0 = None
+        self.edge_armed = True                         # off after a mouse button is held at the edge (window drags)
+        self.civ_t, self.civ = 0.0, False              # cache for _chat_in_view
+        self.civ_check_t = 0.0
         self.hide_at, self.lingering, self.linger_start = None, False, 0.0
         self.esc_was_down, self.f20_poll, self.f20_was = False, False, (False, 0.0)
         self.listening, self.listen_text, self.chip_kind = False, "", None
@@ -393,6 +452,10 @@ class Hud:
 
     def toast(self, text, seconds=2.4):
         self.q.put(("toast", text, seconds))
+
+    def mute_card(self, on: bool, title="", detail=""):
+        """From any thread (mute_watch.py): show / take away the "Device is muted" card with Unmute / Dismiss."""
+        self.q.put(("mute_card", bool(on), title, detail))
 
     def quit(self):
         self.q.put(("quit",))
@@ -488,6 +551,13 @@ class Hud:
         self.ring_more = self._flat_btn(self.ring_row, "", lambda: self._ring_btn("more"))
         self.ring_more.pack(side="left", padx=(8, 0))
         self.ring_row.grid_remove()
+        # the muted-audio card's buttons (mute_watch.py: sound is playing while the device is muted)
+        self.mute_row = tk.Frame(fr, bg=self.BG)
+        self.mute_row.grid(row=2, column=1, columnspan=2, sticky="w", pady=(12, 0))
+        self._flat_btn(self.mute_row, "Unmute", lambda: self._mute_btn("unmute"), primary=True).pack(side="left")
+        self._flat_btn(self.mute_row, "Dismiss", lambda: self._mute_btn("dismiss")).pack(side="left", padx=(8, 0))
+        self.mute_row.grid_remove()
+        self.mute_toasted = False
         # running timers / alarms / stopwatch on the dropped idle pill
         self.chip_row = tk.Frame(fr, bg=self.BG)
         self.chip_row.grid(row=3, column=1, columnspan=2, sticky="w", pady=(10, 0))
@@ -1559,6 +1629,7 @@ class Hud:
         self.btns.grid() if state == "listen" else self.btns.grid_remove()
         self.title.config(font=self.f_ring if state == "ring" else self.f_title_n)
         self.ring_row.grid() if state == "ring" else self.ring_row.grid_remove()
+        self.mute_row.grid() if state == "mute" else self.mute_row.grid_remove()
         self._chips_hide()                             # the dropped idle pill adds them back (_chips_update)
         self.pill_state = state
 
@@ -1601,13 +1672,13 @@ class Hud:
         if self.mode == "pill":
             self._pill_show()
 
-    def _pill_hide(self):
+    def _pill_hide(self, force=False):
         """Slide up and out. If the mouse is on it, become the idle pill instead (it slides away
-        when the mouse leaves), so it never disappears from under the cursor."""
+        when the mouse leaves), so it never disappears from under the cursor (unless force)."""
         if self.mode != "pill":
             return
         self.hide_at, self.lingering = None, False
-        if self._cursor_in(self.geo, self.px(4)):
+        if not force and self._cursor_in(self.geo, self.px(4)):
             self.peek = True; self.peek_t0 = 0.0
             self._pill_config("idle", "Hey Claude", self._peek_sub())
             self._pill_show()
@@ -1616,12 +1687,26 @@ class Hud:
         cur = self.geo
         self._animate((cur[0], off[1], cur[2], cur[3]), 0.0, 0.18, _ease_in, done=self._hide_window)
 
+    def _pill_handoff(self):
+        """The chat is opening (or is already showing): the pill dissolves where it is, drifting a few pixels down
+        with the chat that slides in under it. No sliding up against the chat's motion, no turning into the idle
+        pill under the cursor first (that swapped its text mid-open and left it on top of the chat)."""
+        if self.mode != "pill" or not self.visible:
+            return
+        self.peek = self.expanded = False
+        self.hide_at, self.lingering = None, False
+        self.hover_t0 = self.leave_t0 = self.out_t0 = None
+        x, y, w, h = self.geo
+        self._animate((x, y + self.px(6), w, h), 0.0, HANDOFF_S, _ease_out, done=self._hide_window)
+
     def _peek_sub(self) -> str:
         """The idle pill's second line: how to open the chat, or that it's offline (and what's waiting)."""
         if not self.net_ok:
             n = self.net_queued
             return "Offline  ·  " + (f"{n} request{'s' if n != 1 else ''} waiting for the internet" if n
                                      else "requests wait until it's back")
+        if self.web_ok and self.web.visible:            # open behind other windows: clicking brings it forward
+            return "Click to bring the chat forward  ·  F20"
         return "Click to open the chat  ·  F20"
 
     def _peek_show(self):
@@ -1637,8 +1722,56 @@ class Hud:
             ring = self.clock.ringing()
             self.open_clock(ring[0][0] + "s" if ring else "timers")
             return "break"
+        if self.mode == "pill" and getattr(self, "pill_state", "") == "mute":
+            self._mute_btn("unmute")                   # clicking the muted-audio card = Unmute
+            return "break"
         self.open_chat()
         return "break"
+
+    # ============================================================ muted-audio card (mute_watch.py)
+    def _mute_btn(self, which):
+        """Unmute / Dismiss on the card. The listener does the work (on_mute, its own thread: COM)."""
+        threading.Thread(target=lambda: self._safe_mute(which), daemon=True).start()
+        if self.mode != "pill" or getattr(self, "pill_state", "") != "mute":
+            return
+        if which == "unmute":
+            self._pill_config("done", "Unmuted", "")
+            self._pill_show()
+            self.hide_at = time.time() + 1.5
+        else:
+            self._pill_hide(force=True)
+
+    def _safe_mute(self, which):
+        try:
+            self.on_mute(which)
+        except Exception as e:
+            self.log(f"Mute card {which} failed: {e!r}")
+
+    def _mute_card(self, on, title, detail):
+        web = self.web if self.web_ok else None
+        if not on:
+            self.mute_toasted = False
+            if self.mode == "pill" and getattr(self, "pill_state", "") == "mute":
+                self._pill_hide()
+            return
+        if self.clock is not None and self.clock.ringing():
+            return                                     # the ring card wins
+        if self.mode == "pill" and getattr(self, "pill_state", "") in self.STATUS_PULSING:
+            return                                     # listening / working: don't take that over
+        if self.mode == "chat" or (web is not None and self._chat_in_view(fresh=True)):
+            if not self.mute_toasted:                  # the chat is showing: a toast in it (no pill on top)
+                self.mute_toasted = True
+                text = f"{title}. {detail.replace(' Unmute?', '')} Say “unmute” to hear it."
+                if web is not None and web.visible:
+                    web.send({"t": "toast", "text": text, "seconds": 8})
+                else:
+                    self._toast(text, 8)
+            return
+        self.peek = self.expanded = False
+        self.lingering, self.hide_at = False, None     # stays until it's answered or mute_watch takes it away
+        self.prev_fr.place_forget()
+        self._pill_config("mute", title, detail)
+        self._pill_show()
 
     # ============================================================ timers and alarms (clock_engine.py)
     def open_clock(self, tab="timers"):
@@ -1646,9 +1779,7 @@ class Hud:
         tab = tab if tab in ("timers", "alarms", "stopwatch") else "timers"
         if self.web_ok:
             if self.mode == "pill" and not self.ring_shown:
-                self.peek = self.expanded = False
-                self.hide_at, self.lingering = None, False
-                self._pill_hide()
+                self._pill_handoff()
             self.web.show()
             self.web.send({"t": "clock", "tab": tab})
             return
@@ -1794,9 +1925,7 @@ class Hud:
     def open_chat(self):
         if self.web_ok and self.mode != "chat":
             if self.mode == "pill":
-                self.peek = self.expanded = False
-                self.hide_at, self.lingering = None, False
-                self._pill_hide()
+                self._pill_handoff()
             self.web.show()
             return
         if self.mode == "chat":
@@ -1917,15 +2046,18 @@ class Hud:
             self.status = (state, title, detail, k)
             if web:
                 web.send({"t": "status", "state": state, "title": title, "detail": detail, "kind": k})
+            # You can see the chat (active or not): it shows this status itself, so no pill on top of it.
+            in_view = web is not None and self.mode != "chat" and self._chat_in_view(fresh=True)
             if self.clock is not None and self.clock.ringing() and self.mode != "chat":
-                if state in self.STATUS_PULSING:          # listening / working: the pill shows that, then the card
+                if state in self.STATUS_PULSING and not in_view:   # listening / working: the pill, then the card
                     self.ring_shown, self.ring_sig = False, None
                     self.peek = False
                     self._pill_config(state, title, detail)
                     self._pill_show()
                 return                                 # anything else: the ring card stays
-                if web.focused() and self.mode != "chat":
-                    return                             # you're looking at the chat: no pill on top of it
+            if in_view:
+                self._pill_handoff()
+                return
             if self.mode == "chat":
                 self._chat_status(state, title, detail, k)
                 return
@@ -2020,6 +2152,8 @@ class Hud:
             self.open_chat()
         elif kind == "open_clock":
             self.open_clock(msg[1])
+        elif kind == "mute_card":
+            self._mute_card(msg[1], msg[2], msg[3])
         elif kind == "quit":
             if self.web is not None:
                 self.web.quit()
@@ -2112,14 +2246,50 @@ class Hud:
                 self.log(f"HUD error: {e!r}")
         self.root.after(15 if busy else 33, self._tick)
 
+    def _chat_in_view(self, fresh=False) -> bool:
+        """The web chat is open and you can see it: it's the active window, or enough of it is showing (not
+        minimized, not hidden behind other windows). Then the pill stays up: the chat shows everything itself.
+        Cached for 0.25 s (the edge / pill checks run every frame)."""
+        if not (self.web_ok and self.web.ok and self.web.hwnd):
+            return False
+        now = time.time()
+        if fresh or now - self.civ_t >= 0.25:
+            self.civ_t = now
+            try:
+                self.civ = self.web.focused() or _seen_fraction(self.web.hwnd) >= CHAT_SEEN_MIN
+            except Exception:
+                self.civ = False
+        return self.civ
+
+    def _edge_blocked(self) -> bool:
+        """settings.json "pill_edge_block": when the mouse at the top edge does NOT drop the pill. chat = while you
+        can see the chat window (active or not; it's up there and shows everything the pill would); fullscreen =
+        while a full-screen app is in front; both; off. A chat fully covered by other windows doesn't count, so
+        the pill can drop and bring it forward. A ringing alarm still shows its card."""
+        try:
+            import clock
+            mode = clock.cfg("pill_edge_block", "chat")
+        except Exception:
+            mode = "chat"
+        if mode in ("chat", "both") and self._chat_in_view():
+            return True
+        return mode in ("fullscreen", "both") and _is_fullscreen(_u32.GetForegroundWindow())
+
     def _edge_logic(self, now):
         mon, work = _primary()
         x, y = _cursor()
         cx = (mon.left + mon.right) / 2
         at_edge = y <= mon.top + 1 and abs(x - cx) <= self.px(EDGE_HALF_W) and mon.left <= x < mon.right
-        if at_edge and not (_down(0x01) or _down(0x02)):
+        if not at_edge:
+            self.edge_armed = True
+        elif _down(0x01) or _down(0x02) or _down(0x04):
+            self.edge_armed = False                    # dragging a window up (snap) or selecting: not for the pill,
+            #                                            even after the button is let go, until the mouse leaves
+        if at_edge and self.edge_armed:
             if self.edge_t0 is None:
                 self.edge_t0 = now
+            elif now - self.edge_t0 >= EDGE_DWELL_S and self._edge_blocked():
+                self.edge_t0 = None
             elif now - self.edge_t0 >= EDGE_DWELL_S:
                 self.edge_t0 = None
                 self._peek_show()
@@ -2129,6 +2299,11 @@ class Hud:
     def _pill_logic(self, now):
         if self.ring_shown:
             return                                     # the ring card stays until Dismiss / Snooze / "stop"
+        if now - self.civ_check_t >= 0.3:
+            self.civ_check_t = now
+            if self._chat_in_view():                   # the chat is showing (brought forward): it has all this
+                self._pill_handoff()
+                return
         g = self.geo
         inside = self._cursor_in(g, self.px(2))
         mon, _ = _primary()

@@ -1,0 +1,15 @@
+{
+  "name": "Timer until a time",
+  "description": "'Timer for 4' sets a countdown timer ending at the next 4:00 (AM or PM by context), not an alarm and not 4 minutes.",
+  "triggers": [
+    "(?:set |start |make |create |put on |give me )?(?:a |an |the |my )?(?:new )?(?:timer|countdown) (?:for|until|till|til|to|at|ending at|that ends at) (?!.*\\b(?:hours?|hrs?|minutes?|mins?|seconds?|secs?|half an? hour|quarter)\\b)(?!(?:a |an |the )?(?:pasta|pomodoro)\\b){t}",
+    "(?:set |start |make )?(?:a |an )?(?:timer|countdown) (?:until|till|til) {t}",
+    "count ?down (?:to|until|till) {t}"
+  ],
+  "params": {"t": {"type": "text"}},
+  "script": "run.py",
+  "args": ["{t}"],
+  "reply": "{output} [keep]",
+  "approval": false,
+  "timeout": 10
+}

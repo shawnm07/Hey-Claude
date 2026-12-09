@@ -10,7 +10,7 @@
   const call = (name, ...args) => { const a = api(); return a ? a[name](...args) : Promise.resolve(null); };
 
   // exact model names ("Opus 5.5") arrive from Hey Claude in init / labels; these are only placeholders
-  const LABELS = { quick: "Fast", haiku: "Haiku", sonnet: "Sonnet", opus: "Opus", skill: "Skill", local: "Instant" };
+  const LABELS = { quick: "Fast", haiku: "Haiku", sonnet: "Sonnet", opus: "Opus", skill: "Skill", local: "Instant", check: "Check" };
   const CHOICES_RE = /\s*\[choices:\s*([^\]]+)\]\s*/i;
   const S = {
     msgs: [], viewing: null, status: { state: "done" }, speaking: false, mic: null, usage: null, net: true, queued: 0,
@@ -150,7 +150,8 @@
       return d;
     }
     // assistant
-    const d = el("div", "msg asst");
+    const d = el("div", "msg asst" + (m.handler === "check" ? " check" : ""));
+    if (m.handler === "check") d.appendChild(el("div", "checkhead", `${icon("check")}<span>Checked after the task</span>`));
     let text = m.text || "";
     let choices = null;
     const cm = CHOICES_RE.exec(text);

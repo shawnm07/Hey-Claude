@@ -33,36 +33,46 @@ conversation, or hold **F20** to talk.
 - **Keep talking.** It keeps collecting your command while you speak. Pauses are fine, and you have 9 s to start
   after "Hey Claude". A **check button** sends it now; **X** or Esc cancels. The pill drops the moment the wake
   word is spotted, and `wake_sensitivity` (normal / high / max) sets how far away and how loud the room can be.
-- **Acts the moment a simple command is complete.** "Lock", "sleep", "pause", "next song", "set volume to 20":
-  when what you said is already a complete instant command or skill, it runs 0.4 s after you stop instead of
-  waiting out the pause window.
+- **Acts the moment a simple command is complete.** "Sleep", "pause", "next song", "set volume to 20", or a skill
+  like "lock": when what you said is already a complete instant command or skill, it runs 0.4 s after you stop
+  instead of waiting out the pause window (`early_finish`).
 - **Ends when *your voice* stops, even with music playing.** End of speech is decided by a voice activity
   detector ([Silero VAD](https://github.com/snakers4/silero-vad), bundled with faster-whisper), not loudness. On top of
   that, a frame only counts if it's clearly above the background measured just before you spoke. Music, TV and fans
   count as silence, and so do sung vocals, which sit at that background level. While it listens, the laptop's
-  volume is ducked to 30% and then restored exactly (crash-safe). Two more safeguards: with voice match, a command
+  volume drops to 30% of its level and is then restored exactly (crash-safe; `duck_while_listening`). Two more safeguards: with voice match, a command
   ends after 2 s that aren't your voice, and a long command whose last 2 s contain no words ends there. "Hey Claude"
   said over ongoing music is still spotted.
-- **Instant actions** with no model call (~0.2 s): open/close apps, exact volume, media keys,
-  maximize/minimize, sleep, "copy that" (its last reply to your clipboard), the time and date, plus any
-  **script skills** you've taught it (see below).
+- **Instant actions** with no model call (~0.2 s): open any Start-menu app, close common ones (Chrome, Edge,
+  Spotify, Discord, Word, Excel, PowerPoint, Notepad, Calculator, Teams, Outlook, Steam, Zoom, Obsidian, TickTick,
+  Settings; never Explorer), exact volume, media keys, maximize/minimize, sleep, "copy that" (its last reply to your
+  clipboard), the time and date, plus any **script skills** you've taught it (see below).
 - **Timers, alarms and a stopwatch** with sound effects. "Set a timer for 10 minutes for pasta", "wake me up
   at 7", "set an alarm for 6:45 every weekday", "start the stopwatch", "lap", "show my timers". When one goes
   off, the pill drops down as a ring card (the time, the label, Dismiss and Snooze / +1 min) without stealing
   your keyboard, and a soft chime loops (the volume is raised to at least 35% while it rings, then put back).
   Say "Hey Claude, stop" or "snooze", or click. The dropped pill lists running timers and the next alarm; the
   chat window has a timers panel (Timers / Alarms / Stopwatch) with presets, pause, +1 min, alarm switches,
-  repeat and laps.
-  Snooze length, snooze on/off, ring volume and auto-quiet time are settings it can change by voice.
-  Everything survives a restart. Nothing rings while the computer is asleep.
-- **Tray icon and taskbar app.** Left-click the tray icon to open the chat; right-click for New conversation,
+  repeat and laps. Also: "start a focus timer" (pomodoro, 25 min), "how much time is left", "add 5 minutes to
+  the timer". Snooze length, snooze on/off, ring volume and auto-quiet time are settings it can change by voice.
+  Everything survives a restart. Nothing rings while the computer is asleep, and an alarm more than 30 minutes
+  late is reported as missed instead of rung. `python clock.py "<phrase>"` and `python clock.py list` work from
+  a terminal.
+- **Tray icon and taskbar app.** Left-click the tray icon to open the chat; right-click for Open chat, New conversation,
   Timers & alarms, Restart and Shut down. Pin the "Hey Claude" app to the taskbar: it opens the chat, or starts
   Hey Claude first if it's shut down. Closing the chat hides it to the tray.
 - **The right model *and effort* for the job.** Plain questions go to a **Fast** session (Sonnet, low effort, web
-  search only, a lean prompt: first words in about 1-2 s). Short actions go to Haiku. Screen, tasks, calendar and
-  multi-step work go to Sonnet at medium effort. Research, writing, coding and planning go to Opus at high effort
-  with sub-agents. Every session can search the web. Say "use Opus…" to choose. Each one is a long-running
-  `claude -p` session, so there's no start-up delay, and models and efforts per tier are settings.
+  search only, a lean prompt: first words in about 1-2 s). Short actions go to Haiku. Screen, tasks, calendar,
+  anything that changes a Windows setting, and multi-step work (or more than 14 words) go to Sonnet at medium
+  effort. Research, writing, coding and planning (or more than 30 words) go to Opus at high effort with
+  sub-agents. Every session can search the web. Say "use Opus…" to choose. If Fast or Haiku says it can't do
+  something, the request quietly moves up a model (Fast/Haiku → Sonnet → Opus). Each one is a long-running
+  `claude -p` session, so there's no start-up delay (it starts fresh every 20 commands). Models per tier and effort
+  per model are settings (`models`, `effort`).
+- **Long tasks run as long as they need.** Nothing is cut off for time. A watchdog only looks in when a task has
+  gone quiet for 11 minutes (or every 25 minutes of a long run): a Sonnet judge decides whether it's still
+  working, needs a nudge (a hint is added to the task), or is truly stuck (only then is it stopped, and it offers
+  to try again).
 - **Knows what's going on.** Every request carries a one-line snapshot (time, power, running timers and alarms,
   what's open in Hey Claude, plan usage), so "add five minutes" or "turn that off" just work.
 - **Says when you're offline.** With no internet it tells you within a couple of seconds, keeps the request, and
@@ -80,8 +90,14 @@ conversation, or hold **F20** to talk.
   automatically at the end of every conversation, including after a restart.
 - **Safety first.** Claude Code's auto permission mode checks every action. Destructive or outward-facing
   actions always get a confirmation question. **Sending email and installing software are behind a code-enforced
-  approval lock** (`approval_gate.py`): Send, and install commands (winget, `wsl --install`, msiexec, pip, npm…),
-  are blocked unless you said or typed a clear "yes" to its question in the last 90 seconds. One yes allows one.
+  approval lock** (`approval_gate.py`): Send (the Gmail send helper or a Ctrl+Enter keystroke), and install
+  commands (winget, choco, scoop, `wsl --install`, msiexec, Add-AppxPackage, Install-Module, DISM features, pip,
+  npm, yarn, pnpm…), are blocked unless you said or typed a clear "yes" to its question in the last 90 seconds.
+  One yes allows one. Unusual phrasings ("go ahead and build it") are read by a small Haiku check; anything
+  unclear counts as no. The exception is a bare `pip install <PyPI package> --target workspace\tools-libs`
+  (isolated helper libraries, no pipes, chaining, index URLs or wheel/URL installs), which runs without asking.
+  Commands that only *mention* an installer (an echo, a search, a file being written) are cleared by a quick Haiku
+  check instead; if that check fails, the command is blocked.
   **It can change its own code, but only with your yes:** the lock blocks edits to the program folder until you
   approve (one yes opens a 15-minute window), it backs up the files first, and if the new code doesn't start
   within 150 s, `relaunch.py` restores the backup and starts the old version.
@@ -90,28 +106,31 @@ conversation, or hold **F20** to talk.
 
 | You do | It does |
 |---|---|
-| Push the mouse against the **top-center edge** of the screen | A pill slides down. Move away and it slides back up. While the internet is down it says *Offline · N requests waiting*. |
+| Push the mouse against the **top-center edge** of the screen | A pill slides down. Move away and it slides back up. While the internet is down it says *Offline · N requests waiting*. It never covers a chat you can see, whether or not it's the active window. Its statuses show in the chat instead, and only a ringing alarm still shows its card. Setting `pill_edge_block`: `chat` / `fullscreen` / `both` / `off`. If the chat is completely covered by other windows, clicking the pill brings it forward. Dragging a window to the top edge doesn't drop it. |
 | **Hover** the pill | It grows a little to show the latest messages |
-| **Click** the pill, or **tap F20** | Opens the chat window, styled like the Claude app (WebView2): the full conversation, formatted replies labeled with the exact model (*Opus 5.5*), a text box. It's a normal window: resize, maximize, snap. |
+| **Click** the pill, or **tap F20** | Opens the chat window (WebView2, in the pill's dark theme): the full conversation, formatted replies labeled with the exact model (*Opus 5.5*), a text box. It always slides down from the top center at its default size; resize or maximize it while it's open. |
 | While it works | Each tool call shows as it happens, and the reply appears word by word as it's written |
 | **⌄ Used N tools** under a reply | Every tool call it made, with results and line-by-line diffs for file edits (+N −M, unchanged lines folded; thinking too, when there is any) |
 | **Chats** sidebar → **Continue this chat** | Picks an old conversation back up: new messages go on its end, and every model gets it as context |
-| The **model picker** next to Send | Model (Auto / Haiku / Sonnet / Opus) and effort for this conversation; back to Auto with a new one |
-| **📎**, drag-and-drop or paste | Attaches files (copied to `workspace/uploads/`); it reads them |
+| The **model picker** next to Send | Model (Auto / Haiku / Sonnet / Opus) and effort (Auto / low / medium / high / xhigh / max) for this conversation; back to Auto with a new one |
+| The **usage meter** in the header | Your plan's 5-hour usage (weekly in the tooltip); amber from 80%, red from 95% |
+| The **clock button** in the header | Opens the timers panel (Timers / Alarms / Stopwatch) |
+| **+**, drag-and-drop or paste | Attaches files (copied to `workspace/uploads/`); it reads them |
 | Click a **file path** in a reply | Opens it; right-click shows it in Explorer; hover previews images and text |
 | Answer **cards** under a question | One click answers (the model adds them with `[choices: A \| B \| C]`) |
-| Type and press **Enter** | Sends it (Shift+Enter for a new line, ↑ for your last message). Typed replies are shown as text (with formatting). Ask to hear it ("say it out loud", "read it to me") and it's spoken too. |
+| Type and press **Enter** | Sends it (Shift+Enter for a new line, ↑ / ↓ to step through what you sent). Typed replies are shown as text (with formatting). Ask to hear it ("say it out loud", "read it to me") and it's spoken too. |
 | **Hold F20**, or click the mic | Listens like you said "Hey Claude" (push-to-talk) |
 | Say **"Hey Claude"** with the chat open | The text box becomes a listening panel, then your words and the reply land in the chat |
 | **Stop** under "Working…" | Abandons the request. The model restarts fresh but keeps the conversation as context. |
 | **New conversation** (or Ctrl+N) | Starts a new log. The old one is kept (open it from the chats sidebar), and memories and settings carry over. |
-| ⋯ → theme, font, text size | Dark / Light / Match Windows, serif or sans replies; also settings (`chat_theme`, `chat_accent`, `chat_font`, `chat_font_size`) it can change by voice |
-| ⋯ → **Restart / Shut down Hey Claude** | Restarts or quits the program (not the computer). Click twice to confirm; it stops anything in progress. After a shutdown it starts again at your next sign-in. |
+| ⋯ → theme, font, text size | Dark / Light / Match Windows, sans (Segoe UI, default) or serif replies; also settings (`chat_theme`, `chat_accent`, `chat_font`, `chat_font_size`) it can change by voice |
+| ⋯ → **Learn my voice**, **Open conversation logs**, **Open settings file** | Voice match setup (see below), the `conversations` folder, `settings.json` |
+| ⋯ → **Restart / Shut down Hey Claude** | Restarts or quits the program (not the computer). Click twice within 4 s to confirm; it stops anything in progress. After a shutdown it starts again at your next sign-in. |
 | Drag the **pill** | Moves it anywhere. A click on the pill still opens the chat. |
-| **X**, **Esc** or **F20** | Hides the chat (to the tray). |
+| **X**, **Esc** or **F20** | Hides the chat (to the tray). Esc first closes an open menu, the timers panel or listening. |
 | Click the **tray icon** or the pinned **Hey Claude** app | Opens the chat. The app also starts Hey Claude if it's shut down. |
 
-Each message has a copy button. If the chat window can't start (no WebView2), the older built-in chat is used
+Each reply has a copy button, and code blocks have their own. If the chat window can't start (no WebView2), the older built-in chat is used
 instead (`"chat_window": "classic"` forces it).
 
 When a reply leaves the mic open (a question, or the few seconds after each reply), it starts listening about
@@ -123,7 +142,7 @@ When a reply leaves the mic open (a question, or the few seconds after each repl
 Say *"whenever I say 'flip a coin', answer heads or tails — make that a skill"* (or *"make that a skill"* right
 after it did something useful). Claude writes a small script and a manifest into `workspace/skills/<name>/`, tests it
 once, and from then on that command runs the script **directly, with no model call**. That's about as fast as the
-built-in instant commands (a PowerShell skill takes ~0.3 s). The chat labels these replies **Skill: name**.
+built-in instant commands (a PowerShell skill takes ~0.3 s). The chat labels these replies **Skill · name**.
 
 ```json
 {
@@ -152,8 +171,28 @@ The Client ID and the refresh token stay in local, git-ignored files.
 
 Triggers are regular expressions matched against the whole command, and `{n}` captures a parameter (number words
 like "seventy five" work too). `reply` can use `{output}` (what the script printed), or `[silent]` to just flash
-"Done". Two samples ship in [`skills-examples/`](skills-examples): screen brightness and battery status. See
-[`skills.py`](skills.py) for the full format.
+"Done". See [`skills.py`](skills.py) for the full format.
+
+**Skills that ship** ([`skills-examples/`](skills-examples), copied to `workspace/skills/` the first time Hey Claude
+runs). Like every skill, each runs through the model once before it's trusted (see below).
+
+| Skill | Say |
+|---|---|
+| Battery status | "what's my battery" |
+| Screen brightness | "brightness 40" |
+| Volume status | "what's the volume" (which device and its level) |
+| Lock / hibernate | "lock my computer", "hibernate" |
+| Caps Lock / Num Lock | "turn caps lock off", "turn on num lock" |
+| Media keys | "next song", "previous track", "pause the music" |
+| Weather | "what's the weather tomorrow" (put your city in `weather/config.json`, see `config.example.json`; otherwise wttr.in guesses it from your connection) |
+| Timer until a time | "timer for 4" (counts down to the next 4:00, not 4 minutes) |
+| Timer and alarm status | "what timers do I have", "when am I waking up tomorrow" |
+| Open the timers panel | "show my timers" |
+| Voice match on/off | "turn voice match off" |
+| Maximize the chat | "maximize yourself" |
+| Spotify app | "play spotify" (resumes only if paused), "what's playing", "search for lo-fi on spotify" |
+| Spotify by name (Web API) | see below; "switch the music to my laptop" also needs this setup |
+| Rickroll | "rickroll me" (ad-free Internet Archive copy) |
 
 Skills can't get around the safety rules:
 
@@ -182,7 +221,8 @@ turn, so you get one answer that covers both. Instant commands and skills still 
 Say *"Hey Claude, learn my voice"* (or use the chat's ⋯ menu) and read 5 short phrases. From then on it only
 wakes for **your** voice. Roommates saying "Hey Claude", or talking in the middle of your command, are ignored silently.
 It uses a [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34 speaker-embedding model, running locally with
-onnxruntime (~35 ms per check). Only a voiceprint is stored (256 numbers in `voiceprint.json`), never audio. It keeps
+onnxruntime (~35 ms per check). Only voiceprints are stored (lists of 256 numbers in `voiceprint.json`: your enrollment plus up to 30 recent
+matches), never audio. It keeps
 itself current from commands that matched confidently. With too little speech to judge, it falls back to the old
 loudness/pitch check instead of dropping you, and F20 and the chat always work. *"Forget my voice"* turns it off.
 
@@ -199,12 +239,31 @@ Low battery is checked locally. Calendar and TickTick are read once an hour by a
 until you move the mouse or type. They're configurable in `settings.json`: `heads_up`, `heads_up_check_minutes`,
 `heads_up_battery_percent`.
 
+**Muted-audio card** (`mute_watch.py`): when an app starts playing sound (for at least 1.5 seconds) while the laptop
+is muted or at 0%, the pill drops a "Device is muted" card naming the app, with **Unmute** and **Dismiss** buttons
+(clicking the card also unmutes). It goes away by itself after 20 s, and comes back only after 20 s of quiet or
+after you unmute and mute again. While the chat is open, it's a note in the chat instead. It watches every audio
+session's peak meter through Core Audio, which still moves while the output is muted, ignores Hey Claude's own
+sounds, and only runs while the screen is on and unlocked. Turn it off with `mute_alert: false`.
+
 ### Undo
 
 *"Undo that"* reverses the last action. Volume, media keys, window size and opening/closing apps are reversed
 instantly. So are skills that ship an undo: their script prints `UNDO: <value>`, which is handed to the skill's undo
 script. Anything Claude did goes back to Claude with a note on what to reverse. The approval rules don't change: if
 undoing means deleting, closing something with unsaved work or sending, it asks first. Sent messages can't be unsent.
+
+### Checking its own work
+
+After a task that changed something (a file edit, any PowerShell or Bash command, a connector action such as a task
+or calendar change), the reply goes out right away, then a separate Sonnet session (low effort) takes a quick
+read-only look at the real state in the background to see whether it really worked. If it did, nothing is said. If
+it didn't, it fixes it and says so in a reply headed **Checked after the task** (amber edge in the chat), once
+nothing else is going on. Questions, read-only work and replies that ask you something aren't checked. Turn it off
+with `"verify_tasks": false`.
+
+Also in the voice: links are said as the site and page name, and file paths as the file name, while the chat shows
+them in full. The end of its own sentence that the mic picks up when you answer quickly is stripped, even if misheard.
 
 ### Session memory
 
@@ -222,7 +281,8 @@ reply, then closes again.
 
 ## Requirements
 
-- Windows 10/11 (uses Win32 APIs directly; no extra Windows packages)
+- Windows 10/11 (uses Win32 APIs directly). The chat window needs the WebView2 Runtime, which is built into
+  Windows 11 and usually present on 10; without it the classic chat is used.
 - Python 3.11
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) installed with the native installer
   (`%USERPROFILE%\.local\bin\claude.exe`) and signed in
@@ -246,8 +306,8 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -c "from faster_whisper import WhisperModel as W; [W(m, device='cpu', compute_type='int8', download_root='models') for m in ('small.en','tiny.en')]"
 ```
 
-**Optional, NVIDIA GPU** (much faster, more accurate recognition while plugged in; about 1.6 GB of CUDA
-libraries plus a 1.6 GB model). Without these it simply stays on the CPU:
+**Optional, NVIDIA GPU** (much faster, more accurate recognition while plugged in; about 2 GB of CUDA
+libraries on disk plus a 1.6 GB model). Without these it simply stays on the CPU:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-gpu.txt
@@ -268,6 +328,9 @@ libraries plus a 1.6 GB model). Without these it simply stays on the CPU:
 .\.venv\Scripts\python.exe hey_claude.py --debug                      # run with a console, logging every phrase
 ```
 
+More test flags: `--transcribe <file.wav>` (prints the transcript, whether it heard the wake word, and the route),
+`--screens` (tests capturing every monitor), `--demo` (walks the pill through its states).
+
 **Start it at sign-in** (no console window):
 
 ```powershell
@@ -280,7 +343,7 @@ Register-ScheduledTask -TaskName "Hey Claude" -Action $action -Trigger (New-Sche
 **Hey Claude** in the Start menu → **Pin to taskbar** (Windows doesn't let programs pin themselves):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File launcheruild.ps1
+powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 ```
 
 ## Make it yours
@@ -290,14 +353,54 @@ On first run Hey Claude creates its private workspace files, which are git-ignor
 | File | What it is |
 |---|---|
 | `workspace/CLAUDE.md` | Instructions for the assistant, created from `CLAUDE.example.md`. Add your task app, lists, school or work context, and helper scripts here. |
-| `workspace/instructions.md` | Tone and habits ("be more concise"). It can change this itself when you ask. |
+| `workspace/instructions.md` | Tone and habits ("be more concise"), created from `instructions.example.md`. It can change this itself when you ask. |
 | `workspace/memory/` | `permanent.md` (what you told it to remember), `learned.md` (its own notes), `about-user.md` (your profile), `sessions.md` (what you've been working on) |
 | `workspace/settings.json` | Models per tier, effort, voice, timings, `chat_hud`. It can edit this by voice ("use Sonnet for simple stuff"). |
 | `workspace/conversations/` | One JSON-lines log per conversation, append-only |
 | `workspace/skills/` | Your script skills (starts with the samples) |
+| `workspace/tools-libs/` | Python helper libraries it installs for itself (`pip --target`, no yes needed) |
 
 It may change its settings, instructions and memory by voice. It edits its own code only after you say yes
 to the exact change: it backs up first, restarts itself, and rolls back automatically if it doesn't start.
+
+### Settings
+
+`workspace/settings.json` is re-read live (except where noted), and bad values are ignored. Ask by voice
+("use Sonnet for simple stuff", "make the snooze 10 minutes") or edit the file (⋯ → **Open settings file**).
+
+| Setting | Default | Values | What it does |
+|---|---|---|---|
+| `models` | quick: sonnet, simple: haiku, normal: sonnet, complex: opus | haiku / sonnet / opus | Model per tier |
+| `effort` | quick: low, haiku: low, sonnet: medium, opus: high | low / medium / high / xhigh / max | Effort per model |
+| `fast_answers` | true | true / false | Plain questions go to the fast session |
+| `wake_sensitivity` | high | normal / high / max | How far away and over how much noise it hears "Hey Claude" |
+| `early_finish` | true | true / false | Run a complete instant command 0.4 s after you stop |
+| `pause_allowed_seconds` | 1.4 | 0.8 – 4 | How long you can pause mid-command |
+| `answer_window_seconds` | 8 | 3 – 30 | How long it waits for your answer to its question |
+| `listen_after_reply_seconds` | 3 | 0 – 10 | Mic stays open this long after a reply (follow-ups without the wake word) |
+| `listen_early_seconds` | 1.0 | 0 – 3 | Start listening this long before the voice finishes |
+| `voice` / `voice_speed` | af_heart / 1.1 | Kokoro voice name / 0.7 – 1.6 | The voice |
+| `hud_seconds_after_reply` | 10 | 3 – 120 | How long the pill stays down after a reply |
+| `pill_edge_block` | chat | chat / fullscreen / both / off | When the top edge does not drop the pill |
+| `pill_timer_chips` | true | true / false | The dropped pill lists timers, alarms and the stopwatch |
+| `snooze_minutes` / `snooze_enabled` | 5 / true | 1 – 60 / true / false | Snooze |
+| `ring_min_volume` | 35 | 0 – 100 (0 = leave it) | Lowest volume while something rings |
+| `ring_quiet_after_minutes` | 5 | 1 – 60 | A ringing alarm goes quiet after this (the card stays) |
+| `verify_tasks` | true | true / false | Background check after tasks that changed something |
+| `voice_match` / `voice_match_threshold` | true / 0.4 | true / false / 0.2 – 0.8 | Only wake for your voice (once learned); higher is stricter |
+| `heads_up` | true | true / false | Pill heads-ups |
+| `heads_up_check_minutes` | 60 | 15 – 720 | How often the calendar and tasks are checked |
+| `heads_up_battery_percent` | 20 | 5 – 50 | Low-battery heads-up level |
+| `mute_alert` | true | true / false | "Device is muted" card |
+| `duck_while_listening` | true | true / false | Turn the volume down while it listens |
+| `speech_device` | auto | auto / gpu / cpu | auto: GPU when plugged in, CPU on battery |
+| `speech_words` | [] | up to 60 words, e.g. `["Priya", "Kalamazoo", "Obsidian"]` | Names and words recognition should expect |
+| `speech_fixes` | {} | e.g. `{"knotes": "notes"}` | Whole-command corrections (added to built-ins like "log" → "lock") |
+| `chat_hud` | true | true / false | false = plain status pill, no chat window (at startup) |
+| `chat_window` | web | web / classic | The chat window or the older Tk chat (at startup) |
+| `chat_theme` | dark | dark / light / system | Chat theme |
+| `chat_accent` | #d97757 | #rrggbb | Accent color |
+| `chat_font` / `chat_font_size` | sans / 15 | sans / serif / 11 – 22 | Reply font |
 
 Set `"chat_hud": false` in `settings.json` (then restart) to go back to the plain status pill with no chat window.
 
@@ -312,7 +415,7 @@ mic ─► energy gate ─► tiny.en: "Hey Claude"? ─► Whisper transcribes 
                                                               (Haiku / Sonnet / Opus,
                                                                stream-json over stdin)
                                                                             │
-          HUD: pill + chat window (Tk) ◄── reply ──► Kokoro TTS ─► speaker
+          HUD: pill (Tk) + chat (WebView2) ◄── reply ──► Kokoro TTS ─► speaker
 ```
 
 A few details that took some figuring out:
@@ -336,12 +439,13 @@ A few details that took some figuring out:
 | `hey_claude.py` | Listener, wake word, routing, Claude sessions, voice, local actions |
 | `hud.py` | The status pill (and the classic Tk chat); bridges the pill, tray and F20 to the chat window |
 | `webchat.py` | Starts the chat window process and talks to it (local socket with a random key); restarts it if it dies |
-| `chat_window.py` | The chat window process (pywebview + WebView2): native frame, hidden from capture, files, uploads |
+| `chat_window.py` | The chat window process (pywebview + WebView2): native frame, slide-down open / slide-up close, hidden from capture, files, uploads |
 | `chatui/` | The chat's HTML, CSS and JavaScript (own markdown renderer, no CDN, works offline) |
 | `chatlog.py` | Append-only conversation logs |
 | `skills.py` | Script skills: manifests, trigger matching, safety scan, runner, undo |
 | `voiceid.py` | Voice match: Kaldi-style filterbank + WeSpeaker embeddings, enrollment, adaptation |
 | `headsup.py` | Proactive heads-ups: battery, calendar events, due tasks |
+| `mute_watch.py` | "Device is muted" card with Unmute when sound plays while muted |
 | `audioduck.py` | Turns the laptop's volume down while listening, restores it exactly (crash-safe) |
 | `skills-examples/` | Sample skills, copied to `workspace/skills/` on first run |
 | `relaunch.py` | Starts Hey Claude again after *Restart Hey Claude*; rolls back a self-edit that doesn't start |
@@ -350,9 +454,17 @@ A few details that took some figuring out:
 | `clock_engine.py` | Decides when timers and alarms ring, plays the chime, keeps the volume audible; the pill shows its ring card |
 | `chatui/clock.js` | The timers / alarms / stopwatch panel inside the chat window |
 | `launcher/` | `HeyClaude.exe` source (C#), its icon, and `build.ps1` (compiles it, adds the Start-menu shortcut) |
-| `approval_gate.py` | Claude Code `PreToolUse` hook that enforces the approval lock (email Send, installs, self-edits) |
+| `approval_gate.py` | Claude Code `PreToolUse` hook that enforces the approval lock (email Send, installs, trusting skills, self-edits) |
 | `tools/` | Gmail compose / send helpers (browser only; no email API access) |
 | `workspace/CLAUDE.example.md` | Template for the assistant's instructions |
+| `workspace/instructions.example.md` | Template for the tone and habits file |
+| `installer-skill/` | A Claude Code skill that installs Hey Claude (`install-hey-claude/SKILL.md`), plus its listing images |
+| `docs/` | README screenshots |
+| `requirements.txt`, `requirements-gpu.txt` | Python packages; the GPU file adds the CUDA libraries (cuBLAS, cuDNN) |
+| `CLAUDE.md` | Rules for developing this repo with Claude Code |
+
+Created at run time and git-ignored: `models/`, `voice/` (downloads), `backups/` (self-edit backups), `sounds/`,
+and the working folders of its helper sessions (`quick/`, `triage/`, `headsup/`, `watchdog/`).
 
 ## Privacy
 

@@ -1,0 +1,11 @@
+{
+  "name": "Voice match toggle",
+  "description": "Turn voice match (wake only for the user's voice) on or off without redoing setup.",
+  "triggers": ["turn (?:the )?voice match {state}", "turn {state} (?:the )?voice match", "voice match {state}", "(?:switch|set) voice match {state}"],
+  "params": {"state": {"type": "word"}},
+  "script": "run.ps1",
+  "args": ["{state}"],
+  "reply": "Voice match is {output}.",
+  "approval": false,
+  "timeout": 10
+}

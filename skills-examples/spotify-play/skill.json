@@ -1,0 +1,13 @@
+{
+  "name": "Spotify play",
+  "description": "Start Spotify if needed and resume playback only if it is paused (checks the window title, so it never pauses by mistake).",
+  "triggers": [
+    "(?:play|resume|start) (?:my )?(?:music|spotify)(?: on spotify)?",
+    "play spotify"
+  ],
+  "script": "run.ps1",
+  "args": [],
+  "reply": "[silent] Spotify playing.",
+  "approval": false,
+  "timeout": 25
+}

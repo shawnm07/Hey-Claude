@@ -1,0 +1,13 @@
+{
+  "name": "Rickroll",
+  "description": "Open an ad-free copy of Never Gonna Give You Up (Internet Archive MP4) in the browser.",
+  "triggers": [
+    "(?:rick ?roll|rick,? roll|rick role|rickrolled) me(?: now)?",
+    "(?:do a |play (?:a |the )?)?(?:rick ?roll|rick,? roll|rick role)",
+    "(?:play )?never gonna give you up"
+  ],
+  "script": "run.ps1",
+  "reply": "[silent] Rickrolled.",
+  "approval": false,
+  "timeout": 10
+}

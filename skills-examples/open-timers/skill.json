@@ -1,0 +1,13 @@
+{
+  "name": "Open timers window",
+  "description": "Open the built-in timers and alarms window.",
+  "triggers": [
+    "(?:open|show|bring up|pull up) (?:your |the |my )?(?:timers?|alarms?|stopwatch)(?: and (?:timers?|alarms?))?(?: window| app)?",
+    "(?:open|show) (?:your |the |my )?(?:timers?|alarms?) (?:and|&) (?:timers?|alarms?)(?: window)?"
+  ],
+  "script": "run.ps1",
+  "args": [],
+  "reply": "[silent] Opened timers.",
+  "approval": false,
+  "timeout": 10
+}

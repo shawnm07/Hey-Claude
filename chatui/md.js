@@ -37,6 +37,15 @@
     s = s.replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\w)/g, "$1<em>$2</em>");
     s = s.replace(/(^|[^_\w])_([^_\n]+?)_(?!\w)/g, "$1<em>$2</em>");
     s = s.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
+    s = s.replace(/==([^=\n]+?)==/g, "<mark>$1</mark>");
+    // diff stats in green / red, like the Claude app: "+91 −3", "+12 / -4", "+30 lines", "-8 lines"
+    const B = "(^|[\\s(\\[>])", E = "(?=$|[\\s,.;:)\\]<])";
+    s = s.replace(new RegExp(B + "\\+(\\d[\\d,]*)(\\s*[/,]?\\s*)[−-](\\d[\\d,]*)" + E, "g"),
+      '$1<span class="plus">+$2</span>$3<span class="minus">−$4</span>');
+    s = s.replace(new RegExp(B + "\\+(\\d[\\d,]*)(?=\\s+(?:new\\s+)?(?:lines?|additions?|insertions?)\\b)", "g"),
+      '$1<span class="plus">+$2</span>');
+    s = s.replace(new RegExp(B + "[−-](\\d[\\d,]*)(?=\\s+(?:lines?|deletions?|removals?)\\b)", "g"),
+      '$1<span class="minus">−$2</span>');
     return s;
   }
 

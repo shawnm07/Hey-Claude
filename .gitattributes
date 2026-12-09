@@ -1,0 +1,4 @@
+# Store text files with LF line endings (Windows editors and self-edits write CRLF)
+* text=auto eol=lf
+*.png binary
+*.ico binary

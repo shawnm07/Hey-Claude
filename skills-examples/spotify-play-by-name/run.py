@@ -308,7 +308,7 @@ def resolve(text):
 # ---------------------------------------------------------------- where to play
 def pick_device():
     """The device that's playing now; else this computer's Spotify app (it plays through the Windows
-    default output, e.g. the SoundCore); else any. Starts the Spotify app if no device is around."""
+    default output); else any. Starts the Spotify app if no device is around."""
     for attempt in range(2):
         devices = get("/me/player/devices").get("devices") or []
         devices = [d for d in devices if not d.get("is_restricted")]

@@ -1,0 +1,21 @@
+{
+  "name": "Alarm status",
+  "description": "Say which alarms are set and which is next, or when the user wakes up on a given day (tomorrow, Friday...).",
+  "triggers": [
+    "(?:what|which) alarms?(?: do i have| have i got| are set| are on)?(?: set)?(?: right now)?",
+    "(?:do i have|are there|is there) (?:any |an )?alarms?(?: set| on)?",
+    "(?:list|check|read)(?: me)?(?: my| all| all my| the)? alarms",
+    "(?:what time is|when is|when'?s) my (?:next )?alarm(?: set for)?",
+    "(?:when|what time) (?:am i|do i) (?:waking|wake|getting|get) up(?: next)?",
+    "(?:when|what time) (?:am i|do i|will i) (?:waking|wake|getting|get) up {day}",
+    "(?:what time is|when is|when'?s) my alarm (?:set )?{day}",
+    "(?:do i have|is there) an alarm (?:set )?{day}",
+    "what time do i (?:have to|need to) (?:wake|get) up {day}"
+  ],
+  "params": {"day": {"type": "text"}},
+  "script": "run.py",
+  "args": ["{day}"],
+  "reply": "{output} [keep]",
+  "approval": false,
+  "timeout": 10
+}
