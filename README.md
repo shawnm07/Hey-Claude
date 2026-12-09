@@ -461,7 +461,7 @@ A few details that took some figuring out:
 | `installer-skill/` | A Claude Code skill that installs Hey Claude (`install-hey-claude/SKILL.md`), plus its listing images |
 | `docs/` | README screenshots |
 | `requirements.txt`, `requirements-gpu.txt` | Python packages; the GPU file adds the CUDA libraries (cuBLAS, cuDNN) |
-| `CLAUDE.md` | Rules for developing this repo with Claude Code |
+| `CLAUDE.example.md` | Rules for developing this repo with Claude Code. Copy it to `CLAUDE.md` (git-ignored), which Claude Code loads. |
 
 Created at run time and git-ignored: `models/`, `voice/` (downloads), `backups/` (self-edit backups), `sounds/`,
 and the working folders of its helper sessions (`quick/`, `triage/`, `headsup/`, `watchdog/`).
