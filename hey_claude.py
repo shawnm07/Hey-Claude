@@ -166,6 +166,8 @@ DEFAULT_SETTINGS = {
     "speech_device": "auto",       # auto (GPU when plugged in, CPU on battery) | gpu | cpu
     "speech_words": [],            # extra names / words speech recognition should expect (people, places, apps)
     "speech_fixes": {},            # whole-command corrections, e.g. {"log": "lock"} (added to the built-in ones)
+    "personal_vocab": True,        # the automatic personal dictionary (vocab.py): primes recognition, fixes words
+    "code_dictation": True,        # in a coding context: "hey claude dot py" -> hey_claude.py, "underscore", "open paren"
     "chat_window": "web",          # web (the Claude-app-style window) | classic (the built-in Tk chat); at startup
     "chat_theme": "dark",          # dark | light | system (match Windows)
     "chat_accent": "#d97757",      # accent color (send button, links, highlights)
@@ -231,7 +233,8 @@ class Settings:
         for key in ("fast_answers", "early_finish", "snooze_enabled", "pill_timer_chips", "verify_tasks"):
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
-        for key in ("chat_hud", "voice_match", "heads_up", "duck_while_listening", "mute_alert"):
+        for key in ("chat_hud", "voice_match", "heads_up", "duck_while_listening", "mute_alert", "personal_vocab",
+                    "code_dictation"):
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
         num("voice_match_threshold", 0.2, 0.8); num("heads_up_check_minutes", 15, 720)
@@ -283,9 +286,53 @@ HOTWORDS = ("Hey Claude. Lock. Sleep. Hibernate. Pause. Resume. Snooze. Stop. Ti
 
 def speech_hotwords() -> str:
     """The vocabulary Whisper is primed with: the built-in command words plus settings' speech_words
-    (names, places, playlists...). Priming cut word errors from 9% to 3% (CPU) and 3% to 1% (GPU)."""
+    (names, places, playlists...). Priming cut word errors from 9% to 3% (CPU) and 3% to 1% (GPU).
+    The personal dictionary (vocab.py) then fills the rest of the prompt; see speech_prompt()."""
     extra = ", ".join(settings()["speech_words"])
     return f"{HOTWORDS} {extra}." if extra else HOTWORDS
+
+
+VOCAB = None                       # vocab.Vocab: the automatic personal dictionary (built in the background)
+SPEECH_CTX = {"ctx": "general", "recent": ""}   # what the latest recognition was primed for (for corrections)
+
+
+def foreground_app() -> str:
+    """The process name of the window in front ('code', 'windowsterminal', ...); '' for Hey Claude's own."""
+    try:
+        hwnd = user32.GetForegroundWindow()
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value or pid.value == os.getpid():
+            return ""
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid.value)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf, n = ctypes.create_unicode_buffer(520), wt.DWORD(520)
+            if not ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                return ""
+            name = Path(buf.value).stem.lower()
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+        return "" if name.startswith("python") or name == "msedgewebview2" else name   # the pill / chat window
+    except Exception:
+        return ""
+
+
+def speech_prompt(recent: str = "") -> str:
+    """Whisper's prompt right now: command words, the user's speech_words, then personal words for the context
+    (a coding context when an editor or terminal is in front, or the conversation is about code)."""
+    base = speech_hotwords()
+    if VOCAB is None or not settings()["personal_vocab"]:
+        SPEECH_CTX.update(ctx="general", recent=recent)
+        return base
+    ctx = VOCAB.context(foreground_app(), recent)
+    SPEECH_CTX.update(ctx=ctx, recent=recent)
+    try:
+        return VOCAB.prompt(base, ctx, recent)
+    except Exception as e:
+        log(f"Personal vocabulary prompt failed: {e!r}")
+        return base
 
 
 # Whole commands that are really a one-word instant command, misheard (from real and test audio).
@@ -294,12 +341,21 @@ SOLO_FIXES = {"log": "lock", "log in": "lock", "login": "lock", "logging": "lock
 
 
 def fix_command(text: str) -> str:
-    """Context-aware correction: a whole command that is a known mishearing becomes what was meant."""
+    """Context-aware correction: a whole command that is a known mishearing becomes what was meant (settings'
+    speech_fixes and the built-in ones, which always win); otherwise the personal dictionary fixes words in it."""
     c = re.sub(r"[^\w\s']", "", text or "").strip().lower()
     fixed = {**SOLO_FIXES, **settings()["speech_fixes"]}.get(c)
     if fixed and fixed.lower() != c:
         log(f"Heard {text.strip()!r}; taking it as {fixed!r}.")
         return fixed
+    if VOCAB is not None and settings()["personal_vocab"] and c not in SOLO_FIXES:
+        try:
+            out = VOCAB.correct(text, SPEECH_CTX["ctx"], SPEECH_CTX["recent"], settings()["code_dictation"])
+            if out != text:
+                log(f"Vocabulary: {text.strip()!r} -> {out.strip()!r} ({SPEECH_CTX['ctx']}).")
+            return out
+        except Exception as e:
+            log(f"Personal vocabulary correction failed: {e!r}")
     return text
 
 # small.en sometimes mishears a paused "Hey Claude." as "Tick Claude." / "8 Claude.": one short word + Claude,
@@ -421,7 +477,13 @@ REFLECT_PROMPT = (
     "ONE bullet for this conversation, labeled “{conv}”: what they worked on, and anything left unfinished, "
     "promised for later or waiting on them. Skip it if the conversation was only quick commands (time, volume, "
     "opening apps). Mark earlier bullets done when this conversation finished them; keep at most 12 bullets "
-    "(drop the oldest). Reply with just 'updated' or 'no change'."
+    "(drop the oldest). "
+    "Then update memory/speech.md, the list of words speech recognition gets wrong: for each SPOKEN command in "
+    "this conversation that was misheard (the user corrected or repeated it, or it only makes sense with a "
+    "different word: a name, place, app, acronym, email or code word), add a line '- \"<what was heard>\" = "
+    "<what was meant>' with the meant word spelled exactly as it's written. Only real mishearings, never "
+    "meanings or preferences; skip ones already listed. "
+    "Reply with just 'updated' or 'no change'."
 )
 
 
@@ -2822,6 +2884,8 @@ class Listener:
             finally:
                 s.stop()
         log(f"Learned-memory catch-up ({path.name}, {model}): {result}")
+        if VOCAB is not None:
+            VOCAB.rebuild("after the catch-up review")
         if not result.startswith(("Sorry", "Claude Code isn't")):
             self.chatlog.mark_reflected(path, len(msgs))
 
@@ -2972,7 +3036,7 @@ class Listener:
     def transcribe(self, audio):
         segs, _ = self.speech.main().transcribe(audio, language="en", beam_size=1, vad_filter=True,
                                                 condition_on_previous_text=False, without_timestamps=True,
-                                                hotwords=speech_hotwords())
+                                                hotwords=speech_prompt(self.recent_talk()))
         segs = list(segs)
         # how sure the recognizer was (noise turns into low-confidence or repetitive "words")
         self.last_asr = {
@@ -2981,6 +3045,13 @@ class Listener:
             "comp": max((s.compression_ratio for s in segs), default=0.0),
         }
         return " ".join(s.text.strip() for s in segs).strip()
+
+    def recent_talk(self) -> str:
+        """The last few exchanges (and what's being said now), for the personal dictionary's context."""
+        bits = [f"{h.get('command', '')} {h.get('reply', '')[:600]}" for h in self.history[-4:]]
+        if self.pending:
+            bits.append(self.pending.get("text", ""))
+        return "\n".join(bits)
 
     def speech_snr(self, voice) -> float:
         """How far the voice stands out above the room's background noise, in dB.
@@ -3123,6 +3194,8 @@ class Listener:
             try:
                 result = old.ask(reflect_prompt(conv_label(mark[0] if mark else self.chatlog.path)))
                 log(f"Learned-memory review ({old.model}, {why}): {result}")
+                if VOCAB is not None:
+                    VOCAB.rebuild("after the conversation review")   # new words, new mishearings
                 if mark and not result.startswith(("Sorry", "Claude Code isn't")):
                     self.chatlog.mark_reflected(*mark)
             except Exception as e:
@@ -4320,6 +4393,8 @@ class Listener:
             self.apply_settings()
             self.check_restart_request()
             self.speech.update()                       # GPU on AC, CPU on battery (speech_device)
+            if VOCAB is not None and settings()["personal_vocab"]:
+                VOCAB.maybe_rebuild()                  # every few hours (and after each conversation review)
         if self.offline_queue and self.busy is None and now >= self.offline_check:
             self.offline_check = now + 3.0
             if online(max_age=0):
@@ -4669,6 +4744,10 @@ MEMORY_STUBS = {
                   "to avoid. Keep under 40 short bullets.\n\n",
     "about-user.md": "# About the user\n\n(Write a short profile here: who you are, what you do, how you like "
                      "answers. Hey Claude reads it only when a request is about you.)\n",
+    "speech.md": "# Speech recognition: words it gets wrong (heard = meant)\n\nUpdated automatically at the "
+                 "end of each conversation. One line per mishearing, written as: - \"what it heard\" = What was "
+                 "meant\nThe personal voice dictionary (vocab.py) primes recognition with the meant word and fixes "
+                 "the heard form. Only real mishearings belong here, not meanings.\n\n",
     "sessions.md": "# What the user has been working on (session memory)\n\nUpdated automatically at the end of "
                    "each conversation: one bullet per conversation, newest first, with anything left unfinished. "
                    "At most 12 bullets.\n\n",
@@ -4700,6 +4779,7 @@ def ensure_workspace():
 
 
 def main():
+    global VOCAB
     ensure_workspace()
     if "--say" in sys.argv:                          # test the voice
         Voice().say(sys.argv[sys.argv.index("--say") + 1]); return
@@ -4719,15 +4799,30 @@ def main():
     if "--transcribe" in sys.argv:                   # test the pipeline on a WAV
         model = load_whisper()
         audio = load_wav(sys.argv[sys.argv.index("--transcribe") + 1])
+        import vocab
+        VOCAB = vocab.Vocab(settings, log)
+        recent = sys.argv[sys.argv.index("--context") + 1] if "--context" in sys.argv else ""
         segs, _ = model.transcribe(audio, language="en", beam_size=1, vad_filter=True,
-                                   without_timestamps=True, hotwords=speech_hotwords())
+                                   without_timestamps=True, hotwords=speech_prompt(recent))
         text = " ".join(s.text.strip() for s in segs).strip()
         m = WAKE.search(text)
         cmd = text[m.end():].strip(" ,.!?") if m else ""
-        print(f"transcript: {text!r}\nwake word: {bool(m)}   command: {cmd!r}")
+        fixed = fix_command(cmd) if cmd else ""
+        print(f"transcript: {text!r}\nwake word: {bool(m)}   command: {cmd!r}   context: {SPEECH_CTX['ctx']}")
+        if fixed != cmd:
+            print(f"corrected: {fixed!r}")
+            cmd = fixed
         if cmd:
             print(f"route: {route(cmd)}")
         return
+
+    try:                                               # the personal dictionary: load it now, rebuild it quietly
+        import vocab
+        VOCAB = vocab.Vocab(settings, log)
+        if settings()["personal_vocab"]:
+            VOCAB.rebuild("startup")
+    except Exception as e:
+        log(f"Personal vocabulary unavailable: {e!r}")
 
     if "--demo" in sys.argv or not settings()["chat_hud"]:
         overlay, chatlog = Overlay(), None
