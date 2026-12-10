@@ -58,3 +58,7 @@ workspace/watchdog/
 # Private rules for agents developing this repo (Claude Code loads it from this folder)
 /CLAUDE.md
 /CLAUDE.local.md
+
+# The personal voice dictionary (built from private data)
+workspace/vocab.json
+workspace/vocab.tmp

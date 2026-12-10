@@ -28,6 +28,9 @@ conversation, or hold **F20** to talk.
   `small.en` on the CPU (about 1 s, 3% errors) so the GPU can power down (`speech_device`: auto / gpu / cpu).
   Recognition is primed with the command words plus your own `speech_words` (names, places, playlists), and
   whole-command mishearings ("Log." alone means "lock") are corrected (`speech_fixes`).
+- **A personal voice dictionary that builds itself** (see below): the names, acronyms, apps, folders, playlists,
+  email and code words on *your* computer, so they come out right, even said on their own. In a coding context it
+  writes code: *"fix the bug in hey claude dot py"* becomes `fix the bug in hey_claude.py`.
   A false-wake filter (loudness, recognizer confidence, plus a tiny Haiku "was that meant for me?" check)
   quietly ignores roommates, videos and noise.
 - **Keep talking.** It keeps collecting your command while you speak. Pauses are fine, and you have 9 s to start
@@ -265,6 +268,41 @@ with `"verify_tasks": false`.
 Also in the voice: links are said as the site and page name, and file paths as the file name, while the chat shows
 them in full. The end of its own sentence that the mic picks up when you answer quickly is stripped, even if misheard.
 
+### Personal voice dictionary
+
+Speech recognition knows common English, not *your* words. `vocab.py` builds a private dictionary
+(`workspace/vocab.json`) from what's on your computer and in Hey Claude's own data:
+
+- your `speech_words`, memory files and past conversations (what *you* say counts most, recent most)
+- skill names, your Spotify playlists and podcasts, Start-menu apps, folder names in Documents and Desktop
+- your git name and email, your GitHub handle, and the code projects in your usual folders (file names, functions)
+
+Whisper's own tokenizer decides what's worth teaching: a word it needs several pieces for is one it would likely get
+wrong. Acronyms, CamelCase, model numbers, emails, domains, file names and snake_case always count. Then it's used
+two ways:
+
+1. **Priming.** Whisper's prompt (about 220 tokens) gets the command words, then your `speech_words` (always, first),
+   then the most useful personal words for right now: what the conversation is about, what you say often, and in a
+   **coding context** (a code editor or terminal in front, or a conversation about code) file names and identifiers.
+2. **Correction**, after recognition:
+   - known mishearings, from `workspace/memory/speech.md` (`- "Priya Rumen" = Priya Raman`)
+   - words split apart ("tick tick" → TickTick) or glued together ("OpenDesmos" → Open Desmos)
+   - spelled acronyms ("a s u" → ASU) and near misses on unusual names ("Bamboo Lab" → Bambu Lab)
+   - emails and sites said aloud ("... at gmail dot com", "github dot com")
+   - in a coding context, spoken code: "hey claude dot py" → `hey_claude.py`, "approvalgate.py" →
+     `approval_gate.py`, "dash dash amend" → `--amend`, "snake case build prompt" → `build_prompt`,
+     "open paren x close paren" → `(x)`, "underscore". Turn this part off with `code_dictation`.
+
+Ordinary words are left alone, and "Hey Claude" is never rewritten. On a test of 381 real past messages, it
+changed only the 19 that held a misheard or split-up word. Spoken test phrases full of personal words went from
+12/21 right to 21/21 on the GPU model (14/21 to 21/21 on the CPU), with no slower recognition.
+
+**It keeps itself current.** It's rebuilt at startup, every 6 hours, and after each conversation's wrap-up review.
+That review also writes down anything that was misheard in `memory/speech.md`, so the fix is there next time.
+**Settings win:** `speech_words` are always primed first, `speech_fixes` (whole-command fixes) run before
+anything else and are never overridden, and `personal_vocab: false` turns the dictionary off.
+`python vocab.py show | prompt [code] | correct "text" [code] | build` shows what it's doing.
+
 ### Session memory
 
 When a conversation ends, the same review that updates learned memory also adds a line to
@@ -354,7 +392,8 @@ On first run Hey Claude creates its private workspace files, which are git-ignor
 |---|---|
 | `workspace/CLAUDE.md` | Instructions for the assistant, created from `CLAUDE.example.md`. Add your task app, lists, school or work context, and helper scripts here. |
 | `workspace/instructions.md` | Tone and habits ("be more concise"), created from `instructions.example.md`. It can change this itself when you ask. |
-| `workspace/memory/` | `permanent.md` (what you told it to remember), `learned.md` (its own notes), `about-user.md` (your profile), `sessions.md` (what you've been working on) |
+| `workspace/memory/` | `permanent.md` (what you told it to remember), `learned.md` (its own notes), `about-user.md` (your profile), `sessions.md` (what you've been working on), `speech.md` (words speech recognition gets wrong) |
+| `workspace/vocab.json` | The personal voice dictionary, rebuilt automatically (`vocab.py`) |
 | `workspace/settings.json` | Models per tier, effort, voice, timings, `chat_hud`. It can edit this by voice ("use Sonnet for simple stuff"). |
 | `workspace/conversations/` | One JSON-lines log per conversation, append-only |
 | `workspace/skills/` | Your script skills (starts with the samples) |
@@ -396,6 +435,8 @@ to the exact change: it backs up first, restarts itself, and rolls back automati
 | `speech_device` | auto | auto / gpu / cpu | auto: GPU when plugged in, CPU on battery |
 | `speech_words` | [] | up to 60 words, e.g. `["Priya", "Kalamazoo", "Obsidian"]` | Names and words recognition should expect |
 | `speech_fixes` | {} | e.g. `{"knotes": "notes"}` | Whole-command corrections (added to built-ins like "log" → "lock") |
+| `personal_vocab` | true | true / false | The automatic personal voice dictionary (priming and corrections) |
+| `code_dictation` | true | true / false | In a coding context, spoken code becomes code ("dot py", "underscore", "open paren") |
 | `chat_hud` | true | true / false | false = plain status pill, no chat window (at startup) |
 | `chat_window` | web | web / classic | The chat window or the older Tk chat (at startup) |
 | `chat_theme` | dark | dark / light / system | Chat theme |
@@ -443,6 +484,7 @@ A few details that took some figuring out:
 | `chatui/` | The chat's HTML, CSS and JavaScript (own markdown renderer, no CDN, works offline) |
 | `chatlog.py` | Append-only conversation logs |
 | `skills.py` | Script skills: manifests, trigger matching, safety scan, runner, undo |
+| `vocab.py` | The personal voice dictionary: harvesting, ranking, context-aware priming, corrections, spoken code |
 | `voiceid.py` | Voice match: Kaldi-style filterbank + WeSpeaker embeddings, enrollment, adaptation |
 | `headsup.py` | Proactive heads-ups: battery, calendar events, due tasks |
 | `mute_watch.py` | "Device is muted" card with Unmute when sound plays while muted |

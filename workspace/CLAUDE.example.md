@@ -88,6 +88,17 @@ F20 or clicks the mic button in the chat (push-to-talk); typing works anytime.
    CPU. It's primed with the command words plus `speech_words`, and whole-command
    mishearings like "Log." are corrected to "lock" (`speech_fixes` adds more).
    If a name keeps being misheard, add it to `speech_words`.
+   **Personal voice dictionary** (`vocab.py`, `workspace\vocab.json`, setting `personal_vocab`): built
+   automatically from memory, past conversations, skills, Spotify playlists, Start-menu apps, folder
+   names, the git name/email and the code projects on this computer. Whisper's prompt gets the command
+   words, then `speech_words`, then the personal words that fit right now (what's being talked about; in a
+   coding context, with an editor or terminal in front or the talk about code, file names and functions).
+   After recognition it fixes known mishearings (`memory\speech.md`), split words ("tick tick" ->
+   TickTick), spelled acronyms, emails said aloud, near misses on unusual names, and in a coding context
+   spoken code ("hey claude dot py" -> hey_claude.py, "underscore", "dash dash amend", "snake case
+   ..."; setting `code_dictation`). It's rebuilt at startup, every 6 hours, and after each conversation's
+   wrap-up review. When the user says a word keeps being misheard, add `- "<heard>" = <meant>` to
+   `memory\speech.md` (it takes effect at the next rebuild; `python vocab.py build` does it now).
 2. **Collecting the command:** after "Hey Claude" the user has 9 seconds to
    start, and pauses up to `pause_allowed_seconds` are fine. End of speech is
    decided by a voice activity detector (Silero VAD), not loudness, so music,
@@ -242,6 +253,8 @@ You may change these with the Edit tool, then confirm in one sentence:
   `high`, `xhigh`, `max`), `fast_answers`, `wake_sensitivity` (`normal` /
   `high` / `max`), `early_finish`, `speech_device` (`auto` / `gpu` / `cpu`),
   `speech_words` (list), `speech_fixes` (object), `snooze_minutes` (1-60), `snooze_enabled`,
+  - `personal_vocab` (true/false): the automatic personal voice dictionary; `code_dictation`
+    (true/false): spoken code becomes code in a coding context.
   `ring_min_volume` (0-100), `ring_quiet_after_minutes` (1-60), `voice` (a Kokoro
   voice like `af_heart`, `am_michael`, `bf_emma`), `voice_speed` (0.7-1.6),
   `hud_seconds_after_reply` (3-120), `answer_window_seconds` (3-30),
@@ -366,6 +379,9 @@ redirection (it corrupts the encoding).
   "forget X" -> remove it. Never change it otherwise.
 - **`memory/learned.md`**: your own working notes on what the user means and
   how to do things faster, rewritten automatically after each conversation.
+- **Speech memory** (`memory/speech.md`): words speech recognition gets wrong, one
+  `- "heard" = meant` line each, kept by the end-of-conversation review. Only real
+  mishearings go here, never meanings.
 - **`memory/sessions.md`**: what the user has been working on, newest first,
   updated automatically at the end of each conversation.
 
@@ -377,6 +393,8 @@ then about-user.md, then learned.md.
 @memory/learned.md
 
 @memory/sessions.md
+
+@memory/speech.md
 
 ## Ask for explicit approval before anything destructive or outward-facing
 

@@ -17,7 +17,7 @@ you edit your own code. Its own instructions are in `workspace\CLAUDE.md`.
   `LocalActions` (instant commands), settings (`DEFAULT_SETTINGS` + `Settings.reload()`), `ensure_workspace()`.
 - `hud.py` (pill, classic Tk chat), `webchat.py` + `chat_window.py` + `chatui\` (WebView2 chat window),
   `skills.py`, `clock.py` / `clock_engine.py`, `approval_gate.py` (PreToolUse hook), `relaunch.py`, `tray.py`,
-  `voiceid.py`, `headsup.py`, `mute_watch.py`, `audioduck.py`.
+  `voiceid.py`, `headsup.py`, `mute_watch.py`, `audioduck.py`, `vocab.py` (personal voice dictionary).
 - `workspace\` holds the user's private files. Only `workspace\CLAUDE.example.md` and
   `workspace\instructions.example.md` are tracked.
 - Logs go to `hey-claude.log`.
@@ -80,6 +80,26 @@ you edit your own code. Its own instructions are in `workspace\CLAUDE.md`.
 
   Then call `.match("<phrase>")` on that SkillBook to check triggers.
 - Keep the README's shipped-skills table in sync.
+
+## Personal voice dictionary (`vocab.py`)
+
+- It harvests the user's own words (memory, conversations, skills, Spotify, Start-menu apps, folders, git
+  identity, code projects), keeps the unusual ones (Whisper's tokenizer needs 2+ pieces, or the word has an odd
+  shape), and writes `workspace\vocab.json`. It primes Whisper's prompt (about 220 tokens; `speech_words`
+  always first) and corrects transcripts in `fix_command()`.
+- Settings always win: `speech_fixes` (whole-command fixes) run first, `speech_words` are pinned, and
+  `personal_vocab` / `code_dictation` turn it off. Never let it rewrite "Hey Claude".
+- It rebuilds at startup, every 6 hours, and after each conversation review. The review writes mishearings to
+  `memory\speech.md` (`- "heard" = meant`). That file is trusted; mishearings mined from other notes must sound
+  alike and contain an unusual word, so meanings ("this" = a project) never become rewrites.
+- Any change to the correction rules gets two tests:
+  - Run `correct()` over every real user message in `workspace\conversations\`. Every change it makes must be a
+    real fix (ordinary words, commands and "Hey Claude" untouched).
+  - Run the spoken A/B test: Kokoro speaks phrases with the user's words, then transcribe them with and without
+    the dictionary, on both `large-v3-turbo` (GPU) and `small.en` (CPU).
+- Debug with `python vocab.py show | prompt [code] | correct "text" [code] | build`, and
+  `hey_claude.py --transcribe file.wav [--context "recent talk"]`.
+- Comments and README examples use made-up names, never words from the user's own dictionary.
 
 ## Self-knowledge
 
