@@ -21,6 +21,7 @@ workspace/skills/
 skills-verified.json
 voiceprint.json
 headsup-state.json
+battery-mode.flag
 headsup/
 duck-state.json
 skills-examples/**/config.json

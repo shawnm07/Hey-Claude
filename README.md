@@ -66,7 +66,7 @@ conversation, or hold **F20** to talk.
   Hey Claude first if it's shut down. Closing the chat hides it to the tray.
 - **The right model *and effort* for the job.** Plain questions go to a **Fast** session (Sonnet, low effort, web
   search only, a lean prompt: first words in about 1-2 s). Short actions go to Haiku. Screen, tasks, calendar,
-  anything that changes a Windows setting, and multi-step work (or more than 14 words) go to Sonnet at medium
+  anything that changes a Windows setting or Hey Claude itself (its memory, dictionary, settings, skills), and multi-step work (or more than 14 words) go to Sonnet at medium
   effort. Research, writing, coding and planning (or more than 30 words) go to Opus at high effort with
   sub-agents. Every session can search the web. Say "use Opus…" to choose. If Fast or Haiku says it can't do
   something, the request quietly moves up a model (Fast/Haiku → Sonnet → Opus). Each one is a long-running
@@ -90,7 +90,7 @@ conversation, or hold **F20** to talk.
   "proceed") always count there: they skip the noise filter's list of words Whisper invents ("yeah", "okay"),
   and voice match is lenient for a single word (too short to score reliably).
 - **Memory.** `permanent.md` holds things you tell it to remember. `learned.md` is its own notes, reviewed
-  automatically at the end of every conversation, including after a restart.
+  automatically at the end of every conversation (by Sonnet or Opus, never Haiku), including after a restart.
 - **Safety first.** Claude Code's auto permission mode checks every action. Destructive or outward-facing
   actions always get a confirmation question. **Sending email and installing software are behind a code-enforced
   approval lock** (`approval_gate.py`): Send (the Gmail send helper or a Ctrl+Enter keystroke), and install
@@ -315,6 +315,10 @@ The always-on wake word only runs while plugged in or docked, to save power. Eve
 battery: the HUD, the chat, typing, and **holding F20 to talk**. The mic opens just for that command and its
 reply, then closes again.
 
+To get the same behavior while charging (on a power bank, say), create an empty file named `battery-mode.flag`
+next to `hey_claude.py`. Hey Claude then acts as if it's unplugged, with speech on the CPU so the NVIDIA GPU can
+sleep. Delete the file to go back.
+
 ---
 
 ## Requirements
@@ -431,6 +435,7 @@ to the exact change: it backs up first, restarts itself, and rolls back automati
 | `heads_up_check_minutes` | 60 | 15 – 720 | How often the calendar and tasks are checked |
 | `heads_up_battery_percent` | 20 | 5 – 50 | Low-battery heads-up level |
 | `mute_alert` | true | true / false | "Device is muted" card |
+| `sleep_after_lock_minutes` | 10 | 0 – 120 | Puts the laptop to sleep this long after the screen locks (0 = off) |
 | `duck_while_listening` | true | true / false | Turn the volume down while it listens |
 | `speech_device` | auto | auto / gpu / cpu | auto: GPU when plugged in, CPU on battery |
 | `speech_words` | [] | up to 60 words, e.g. `["Priya", "Kalamazoo", "Obsidian"]` | Names and words recognition should expect |

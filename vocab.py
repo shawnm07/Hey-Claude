@@ -844,8 +844,10 @@ def spoken_code(text: str, files: dict, idents: set) -> str:
         text = re.sub(pat, rep, text, flags=re.I)
     # identifiers being discussed: "speech hotwords" -> speech_hotwords
     for ident in sorted(idents, key=len, reverse=True):
+        if letters(ident) in PROTECTED:
+            continue                                   # the wake phrase is never rewritten
         parts = ident.lower().split("_")
-        if len(parts) >= 2:
+        if len(parts) >= 2 and all(parts):             # "_send_it" has an empty part: it would glue "Yes, send it"
             text = re.sub(r"(?<![\w])" + r"[ _]".join(map(re.escape, parts)) + r"(?![\w])", ident, text, flags=re.I)
     return re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", text).strip()
 

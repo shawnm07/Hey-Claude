@@ -159,6 +159,7 @@ DEFAULT_SETTINGS = {
     "voice_match": True,           # once set up ("learn my voice"): only wake for the owner's voice
     "voice_match_threshold": 0.4,  # 0.2-0.8: higher = stricter (lowered automatically for a varied voice)
     "heads_up": True,              # pill-only heads-ups: events, due tasks, low battery
+    "sleep_after_lock_minutes": 10,  # 0-120: the laptop goes to sleep this long after the screen locks (0 = off)
     "mute_alert": True,            # sound starts while the laptop is muted / at 0 %: a pill card with Unmute
     "heads_up_check_minutes": 60,  # how often TickTick / Calendar are checked (a Sonnet call each time)
     "heads_up_battery_percent": 20,
@@ -238,7 +239,7 @@ class Settings:
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
         num("voice_match_threshold", 0.2, 0.8); num("heads_up_check_minutes", 15, 720)
-        num("heads_up_battery_percent", 5, 50)
+        num("heads_up_battery_percent", 5, 50); num("sleep_after_lock_minutes", 0, 120)
         if str(raw.get("speech_device", "")).lower() in ("auto", "gpu", "cpu"):
             d["speech_device"] = str(raw["speech_device"]).lower()
         if isinstance(raw.get("speech_words"), list):
@@ -485,6 +486,12 @@ REFLECT_PROMPT = (
     "meanings or preferences; skip ones already listed. "
     "Reply with just 'updated' or 'no change'."
 )
+
+
+def can_review(model: str) -> bool:
+    """Whether this session writes the end-of-conversation review: not Fast (no file tools), not Haiku (it never
+    edits memory; its commands are reviewed by the models above it, or from the saved transcript)."""
+    return model.split("@")[0] not in ("quick", "haiku")
 
 
 def reflect_prompt(conv_label: str) -> str:
@@ -917,9 +924,15 @@ class _PowerStatus(ctypes.Structure):
                 ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
 
 
+def battery_mode() -> bool:
+    """The user asked to run as if unplugged while charging (e.g. on a power bank): another program puts a
+    file named battery-mode.flag next to this one. Wake word off and speech on the CPU, as on battery."""
+    return (HERE / "battery-mode.flag").exists()
+
+
 def plugged_in() -> bool:
     s = _PowerStatus()
-    if kernel32.GetSystemPowerStatus(ctypes.byref(s)) and s.ACLineStatus == 1:
+    if kernel32.GetSystemPowerStatus(ctypes.byref(s)) and s.ACLineStatus == 1 and not battery_mode():
         return True
     return user32.GetSystemMetrics(80) > 1        # SM_CMONITORS > 1: docked to a monitor
 
@@ -2310,6 +2323,9 @@ AGENDA_RE = re.compile(
     r"tuesday|wednesday|thursday|friday|saturday|sunday)\b|\bam i (?:free|busy|doing anything)\b", re.I)
 # A model that can't do the job: an explicit [escalate] marker, or tell-tale phrasings -> next model up, silently
 ESCALATE_RE = re.compile(r"\[escalate\]", re.I)
+# The marker counts only as the whole reply, its start, or a last sentence of its own. An answer that merely
+# mentions it (explaining how escalation works) is a real answer.
+ESCALATE_MARK_RE = re.compile(r"\A\W*\[escalate\]\W*\Z|\A\s*\[escalate\]|(?:[.!?]|\n)\s*\[escalate\]\s*\Z", re.I)
 ESCALATE_MORE_RE = re.compile(
     r"\b(?:can't|cannot|can not|unable to|not able to|don't|do not)\s+(?:see|check|read|look up|open|view|get to|"
     r"pull up|access|reach)\b|\bfrom (?:this|my) (?:model|session|version)\b|\bthis model\b|\bask (?:me |it )?again\b"
@@ -2320,18 +2336,27 @@ ESCALATE_MORE_RE = re.compile(
 NEXT_MODEL = {"quick": "sonnet", "haiku": "sonnet", "sonnet": "opus"}
 
 
+def wants_escalation(reply: str) -> bool:
+    """Did the model ask to be re-run ([escalate]), rather than just talk about the marker?"""
+    return bool(ESCALATE_MARK_RE.search(re.sub(r"\[(?:keep|silent|speak)\][ \t]*", "", reply, flags=re.I)))
+
+
 def escalation_reason(reply: str, model: str):
     """Why this reply should be re-run on the next model up (None = it's a real answer)."""
     if model not in NEXT_MODEL or not reply or reply == STOPPED:
         return None
-    if ESCALATE_RE.search(reply):
+    if wants_escalation(reply):
         return "it replied [escalate]"
     if model in ("haiku", "quick") and (CANT_RE.search(reply) or ESCALATE_MORE_RE.search(reply)):
         return "it said it can't"
+    if len(reply.split()) > 40:
+        return None                                   # a full answer that happens to mention models, not a refusal
     if re.search(r"\bask (?:me |it )?again\b|\b(?:go|goes|route[sd]?|send|switch\w*)\s+(?:it |this )?to (?:opus|a "
                  r"(?:bigger|stronger|more capable) model)\b|\bfrom this model\b", reply, re.I):
         return "it asked to be re-run"
     return None
+
+
 OVERRIDE_RE = re.compile(r"\b(?:use|using|with|ask|have|via)\s+(?:claude\s+)?(opus|sonnet|haiku)\b", re.I)
 # A plain question (-> the fast-answer session) ...
 QUESTION_RE = re.compile(
@@ -2365,6 +2390,17 @@ SYSTEM_RE = re.compile(
     r"\b(?:taskbar|start menu|time ?zone|language|region|location services|privacy|firewall|defender|"
     r"windows update|drivers?|device manager|services?)\b", re.I)
 
+# Changing Hey Claude itself (dictionary, settings, memory, instructions, skills, code) -> at least Sonnet,
+# never Haiku (2026-12-09, the user's rule).
+SELF_RE = re.compile(
+    r"\b(?:add|put|save|remove|delete|drop|take|clear|change|update|edit|modify|set|make|adjust|raise|lower|increase|"
+    r"decrease|reset|fix|correct|rewrite|rename|rebuild|teach|create|write)\b.{0,80}?\b(?:dictionary|vocab(?:ulary)?|"
+    r"speech (?:words?|fixes)|memor(?:y|ies)|instructions?|your (?:settings?|config(?:uration)?|code|voice|prompt|"
+    r"chat|pill|theme|sensitivity|skills?)|hey claude(?:'?s)? (?:settings?|config(?:uration)?|code|skills?)|"
+    r"settings\.json|claude\.md|skills?|wake ?(?:word|up)? sensitivity|voice speed|snooze)\b|"
+    r"\b(?:talk|speak) (?:faster|slower|quicker|quieter|louder)\b|\bfrom now on\b|\bstop saying\b|"
+    r"\bkeeps? (?:mishearing|getting .{1,30} wrong)\b", re.I)
+
 
 def route(command: str):
     """-> (model, needs_screen). Tiers map to models via settings.json; 'use Opus ...' picks directly."""
@@ -2374,7 +2410,7 @@ def route(command: str):
     if m:                                             # "use Opus 5.5 to answer this ..."
         model = m.group(1).lower()
     elif MEMORY_RE.search(command):                   # "add X to your memory", "forget X"
-        model = settings()["models"]["normal" if visual else "simple"]
+        model = settings()["models"]["normal"]
     elif OPUS_RE.search(command) or words > 30:
         model = settings()["models"]["complex"]
     elif (settings()["fast_answers"] and not visual and words <= 25 and QUESTION_RE.match(normalize_cmd(command))
@@ -2389,6 +2425,8 @@ def route(command: str):
         model = "sonnet"                              # the Haiku session has no TickTick/Calendar connectors
     if model == "haiku" and SYSTEM_RE.search(command):
         model = "sonnet"                              # Windows settings changes: never Haiku (it broke Night light)
+    if model == "haiku" and (SELF_RE.search(command) or MEMORY_RE.search(command)):
+        model = "sonnet"                              # changes to Hey Claude itself: never Haiku
     return model, visual
 
 
@@ -3184,15 +3222,17 @@ class Listener:
         if model.split("@")[0] != "opus" or old.alive():
             new.start()
         self.sessions[model] = new
-        if old.turns > 0 and old.alive() and model != "quick":
-            threading.Thread(target=self._reflect_and_stop, args=(old, why, mark), daemon=True).start()
+        if old.turns > 0 and old.alive() and can_review(model):
+            threading.Thread(target=self._reflect_and_stop, args=(old, why, mark, self.context_preface(old)),
+                             daemon=True).start()
         else:
             old.stop()
 
-    def _reflect_and_stop(self, old: ClaudeSession, why, mark=None):
+    def _reflect_and_stop(self, old: ClaudeSession, why, mark=None, preface=""):
+        """preface: what the other models did meanwhile, so the review covers Haiku's and Fast's commands too."""
         with self.reflect_lock:                        # one writer of learned.md at a time
             try:
-                result = old.ask(reflect_prompt(conv_label(mark[0] if mark else self.chatlog.path)))
+                result = old.ask(preface + reflect_prompt(conv_label(mark[0] if mark else self.chatlog.path)))
                 log(f"Learned-memory review ({old.model}, {why}): {result}")
                 if VOCAB is not None:
                     VOCAB.rebuild("after the conversation review")   # new words, new mishearings
@@ -3213,17 +3253,18 @@ class Listener:
         for m, s in list(self.sessions.items()):
             if "@" in m:                               # a session the chat's effort picker made: just for that chat
                 self.sessions.pop(m, None)
-                if s.turns > 0 and s.alive():
+                if s.turns > 0 and s.alive() and can_review(m):
                     reviewing = True
-                    threading.Thread(target=self._reflect_and_stop, args=(s, why, (conv, upto) if conv else None),
+                    threading.Thread(target=self._reflect_and_stop,
+                                     args=(s, why, (conv, upto) if conv else None, self.context_preface(s)),
                                      daemon=True).start()
                 else:
                     s.stop()
                 continue
             if s.turns > 0:
-                reviewing = reviewing or m != "quick"    # the fast session has no file tools to review with
+                reviewing = reviewing or can_review(m)
                 self.rotate(m, why, mark=(conv, upto) if conv else None)
-        if conv and not reviewing:                     # e.g. everything happened before a restart
+        if conv and not reviewing:                     # all Fast / Haiku, or before a restart: from the transcript
             threading.Thread(target=lambda: self._safe_catch_up(conv), daemon=True).start()
         self.chatlog.new()
         self.history = []
@@ -4000,7 +4041,7 @@ class Listener:
                                on_event=on_event)
                 log(f"  REPLY ({time.time() - ctx['t0']:.1f}s, {ctx['label']}): {reply}")
                 why = escalation_reason(reply, ctx["model"])
-            if reply not in (STOPPED, OFFLINE) and ESCALATE_RE.search(reply):   # even Opus couldn't: never "ask again"
+            if reply not in (STOPPED, OFFLINE) and wants_escalation(reply):   # even Opus couldn't: never "ask again"
                 reply = ESCALATE_RE.sub("", reply).strip() or "Sorry, I couldn't do that one."
         except Exception as e:
             log(f"  Claude request failed: {e!r}")
@@ -4357,6 +4398,14 @@ class Listener:
             if locked != self.screen.locked:
                 log(f"Lock check: screen is {'locked' if locked else 'unlocked'}.")
                 self.screen.locked = locked
+                self.locked_since, self.lock_slept = (time.time() if locked else 0.0), False
+            mins = settings()["sleep_after_lock_minutes"]
+            if (self.screen.locked and mins and not self.lock_slept and self.locked_since
+                    and time.time() - self.locked_since >= mins * 60):
+                self.lock_slept = True                 # once per lock, so waking it doesn't re-sleep at once
+                log(f"Locked for {mins:g} minutes: going to sleep.")
+                threading.Thread(target=lambda: ctypes.WinDLL("powrprof").SetSuspendState(False, False, False),
+                                 daemon=True).start()
             kernel32.GetTickCount.restype = ctypes.c_uint32
             idle_ms = (kernel32.GetTickCount() - _last_input_tick()) & 0xFFFFFFFF
             if not self.screen.display_on and idle_ms < 5000:
@@ -4437,6 +4486,7 @@ class Listener:
 
     def run(self):
         self.screen, self.lock_poll = ScreenWatcher(), 0.0
+        self.locked_since, self.lock_slept = 0.0, False
         try:
             from headsup import HeadsUps
             HeadsUps(notify=lambda title, detail: self.notices.put((title, detail)), power=power_info,
@@ -4673,7 +4723,7 @@ class Speech:
         mode = settings()["speech_device"]
         if mode == "cpu" or (self.failed_at and time.time() - self.failed_at < GPU_RETRY_S):
             return False
-        return mode == "gpu" or power_info()[0]
+        return mode == "gpu" or (power_info()[0] and not battery_mode())
 
     def update(self):
         want = self.want_gpu()
@@ -4718,6 +4768,8 @@ class Speech:
             why = "the GPU failed, retrying later"
         elif settings()["speech_device"] == "cpu":
             why = "speech_device is cpu"
+        elif battery_mode() and settings()["speech_device"] == "auto":
+            why = "battery mode"
         elif not power_info()[0] and settings()["speech_device"] == "auto":
             why = "on battery"
         else:
