@@ -163,6 +163,10 @@ DEFAULT_SETTINGS = {
     "mute_alert": True,            # sound starts while the laptop is muted / at 0 %: a pill card with Unmute
     "heads_up_check_minutes": 60,  # how often TickTick / Calendar are checked (a Sonnet call each time)
     "heads_up_battery_percent": 20,
+    "script_notices": True,        # other programs' notices (the notices folder) drop down from the pill; off = they
+                                   # use Windows notifications again
+    "notice_history_days": 30,     # how long the Notifications panel keeps them
+    "notice_seconds": 6,           # a heads-up or notice goes after this long of you using the PC (hud.NoticeTimer)
     "duck_while_listening": True,  # turn the laptop's audio down while it listens for a command
     "speech_device": "auto",       # auto (GPU when plugged in, CPU on battery) | gpu | cpu
     "speech_words": [],            # extra names / words speech recognition should expect (people, places, apps)
@@ -182,6 +186,7 @@ SKILL_EXAMPLES = HERE / "skills-examples"         # the workspace, so a model ca
 SPEAKER_MODEL = HERE / "voice" / "speaker" / "voxceleb_resnet34_LM.onnx"   # WeSpeaker voice embeddings
 VOICEPRINT = HERE / "voiceprint.json"            # the owner's voice profile: numbers only, never audio
 HEADSUP_STATE = HERE / "headsup-state.json"      # which heads-ups were already shown
+NOTICE_DIR = HERE / "notices"                    # other programs drop a .json here and it shows on the pill
 DUCK_STATE = HERE / "duck-state.json"            # the volume to restore while ducked (crash-safe)
 
 
@@ -235,11 +240,12 @@ class Settings:
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
         for key in ("chat_hud", "voice_match", "heads_up", "duck_while_listening", "mute_alert", "personal_vocab",
-                    "code_dictation"):
+                    "code_dictation", "script_notices"):
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
         num("voice_match_threshold", 0.2, 0.8); num("heads_up_check_minutes", 15, 720)
         num("heads_up_battery_percent", 5, 50); num("sleep_after_lock_minutes", 0, 120)
+        num("notice_seconds", 2, 60); num("notice_history_days", 1, 365)
         if str(raw.get("speech_device", "")).lower() in ("auto", "gpu", "cpu"):
             d["speech_device"] = str(raw["speech_device"]).lower()
         if isinstance(raw.get("speech_words"), list):
@@ -2448,6 +2454,7 @@ class LocalActions:
         self.apps = {}                                # Start menu name (lower) -> (name, AppID)
         self.last_opened = None                       # (display name, time) for "close it"
         self.last_undo = None                         # how to reverse the action try_handle just did
+        self.open_notices = None                      # set by the listener: opens the notifications panel
         threading.Thread(target=self.load_apps, daemon=True).start()
 
     def load_apps(self):
@@ -2503,6 +2510,12 @@ class LocalActions:
         if SLEEP_RE.fullmatch(c):                     # sleep right away (user choice: no question, like Hibernate)
             threading.Timer(1.5, lambda: ctypes.WinDLL("powrprof").SetSuspendState(False, False, False)).start()
             return "[silent] Going to sleep."
+        if self.open_notices and re.fullmatch(
+                r"(?:show|open|bring up|pull up|check|see|view)(?: me)? (?:my |the |all my |all )?"
+                r"(?:(?:previous|past|old|recent|last|missed|dismissed) )?(?:notifications?|notifs?|notices)"
+                r"(?: (?:panel|page|log|history))?", c):
+            self.open_notices()
+            return "[silent] Opened your notifications."
         before = clock.load()                          # timers, alarms, stopwatch (clock.py / clock_engine.py)
         reply = clock.handle_voice(c)
         if reply is not None:
@@ -2593,6 +2606,7 @@ class Listener:
         # speech.fast() spots the wake word; speech.main() transcribes commands.
         self.speech = speech or Speech(model, fast_model)
         self.local = LocalActions()
+        self.local.open_notices = getattr(overlay, "open_notices_async", None)
         self.skills = SkillBook(SKILLS_DIR, SKILLS_VERIFIED, HERE / ".venv" / "Scripts" / "python.exe", log)
         self.skills.load()
         self.sessions = {m: make_session(m) for m in ("quick", "haiku", "sonnet", "opus")}
@@ -2617,6 +2631,8 @@ class Listener:
         self.deferred, self.deferred_new = [], False   # commands / "new conversation" waiting for the task
         self.undo_stack: list = []                     # recent actions and how to reverse them
         self.notices: "queue.Queue" = queue.Queue()    # heads-ups waiting for a quiet moment
+        self.script_notices, self.notice_check, self.notice_hold = [], 0.0, 0.0   # other programs' notices
+        self.last_notice, self.notice_hold_key = None, ""   # last_notice = (time, title), for state_note()
         self.enroll = None                             # voice-match setup in progress
         self.voiceid = None
         try:
@@ -3855,9 +3871,13 @@ class Listener:
                 bits.append("the ring card (Dismiss / Snooze) is showing on the pill")
         except Exception:
             pass
+        if getattr(self.ui, "notices_open", False):
+            bits.append("the notifications panel is open in the chat window")
         bits.append("chat window open" if getattr(self.ui, "chat_open", False) else "chat window closed")
         if self.offline_queue:
             bits.append(f"{len(self.offline_queue)} request(s) waiting for the internet")
+        if self.last_notice and time.time() - self.last_notice[0] < 600:
+            bits.append(f'last notice on the pill: "{self.last_notice[1]}"')
         if usage_text():
             bits.append("plan usage " + usage_text())
         bits.append("speech recognition: " + self.speech.describe())
@@ -4462,15 +4482,88 @@ class Listener:
         if n != self.sent_net:
             self.sent_net = n
             self.ui.net(*n)
+        try:
+            self.collect_notices(now)
+        except Exception as e:
+            log(f"Reading notices failed: {e!r}")
         self.show_notice()
         try:
             self.update_duck()
         except Exception as e:
             log(f"Ducking failed: {e!r}")
 
+    def keep_notice(self, title, detail, kind):
+        """Into the history behind the Notifications panel."""
+        try:
+            import notices
+            notices.add(title, detail, kind)
+            getattr(self.ui, "notice_logged", lambda: None)()
+        except Exception as e:
+            log(f"Notification history: {e!r}")
+
+    def collect_notices(self, now):
+        """Pick up notices from other programs on this PC: one small .json per notice in NOTICE_DIR with title,
+        detail, and optionally key (a newer one with the same key replaces it) and ttl (seconds it stays worth
+        showing). Taking the file away tells the sender it arrived; one that
+        stays there ~20 s is shown by the sender as a Windows notification instead."""
+        if now < self.notice_check:
+            return
+        self.notice_check = now + 0.4
+        if not settings()["script_notices"] or not NOTICE_DIR.is_dir():
+            return
+        for f in sorted(NOTICE_DIR.glob("*.json"))[:20]:
+            try:
+                n = json.loads(f.read_text(encoding="utf-8-sig")) if f.stat().st_size < 8192 else None
+                f.unlink()
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as e:
+                log(f"Notice {f.name} could not be read ({e!r}).")
+                f.unlink(missing_ok=True)
+                continue
+            if not isinstance(n, dict) or not str(n.get("title", "")).strip():
+                continue
+            try:
+                until = now + min(86400.0, max(5.0, float(n.get("ttl", 3600))))
+            except (TypeError, ValueError):
+                until = now + 3600
+            key = str(n.get("key") or "")
+            if key:
+                if any(x["key"] == key for x in self.script_notices) or self.notice_hold_key == key:
+                    self.notice_hold = 0.0             # it replaces the one on screen: show it right away
+                self.script_notices = [x for x in self.script_notices if x["key"] != key]
+            self.script_notices.append({"title": " ".join(str(n["title"]).split())[:80], "key": key, "until": until,
+                                        "detail": " ".join(str(n.get("detail", "")).split())[:300]})
+            del self.script_notices[:-20]
+            n = self.script_notices[-1]                # kept from the start, so one missed while away is there too
+            self.keep_notice(n["title"], n["detail"], "notice")
+
+    def next_script_notice(self):
+        now = time.time()
+        self.script_notices = [x for x in self.script_notices if x["until"] > now]
+        if not self.script_notices or self.screen.locked or not self.screen.display_on:
+            return None                                # they wait until someone can see them
+        up = getattr(self.ui, "notice_up", False)      # one still on the pill stays: only a newer one of its own replaces it
+        for i, x in enumerate(self.script_notices):
+            if (x["key"] and x["key"] == self.notice_hold_key) if up else now >= self.notice_hold:
+                return self.script_notices.pop(i)
+        return None
+
+    def notice_card(self, title, detail):
+        """Stays while you're away or not touching anything; a click outside or its x closes it, else notice_seconds
+        of you using the PC (hud.NoticeTimer)."""
+        secs = settings()["notice_seconds"]
+        if hasattr(self.ui, "notice_card"):
+            self.ui.notice_card(title, detail, secs)
+        else:                                          # the plain pill (no hud.py)
+            self.ui.show("notice", title, detail)
+            self.ui.linger(None)
+        return secs
+
     def show_notice(self):
         """A heads-up waits for a quiet moment: nothing being said, collected, worked on or spoken."""
-        if self.notices.empty() or self.busy is not None or self.speaking or self.pending is not None:
+        if (self.notices.empty() and not self.script_notices) or self.busy is not None or self.speaking \
+                or self.pending is not None:
             return
         if (self.in_speech or self.enroll is not None or self.followup_until or self.answer_until
                 or self.open_until or self.early_wake is not None):
@@ -4478,14 +4571,25 @@ class Listener:
         try:
             title, detail = self.notices.get_nowait()
         except queue.Empty:
+            n = self.next_script_notice()
+            if n is None:
+                return
+            log(f"NOTICE: {n['title']} — {n['detail']}")
+            secs = self.notice_card(n["title"], n["detail"])
+            self.notice_hold, self.notice_hold_key = time.time() + max(secs, 4), n["key"]   # one at a time
+            self.last_notice = (time.time(), n["title"])
+            self.ui.chat_add({"role": "note", "text": f"{n['title']}: {n['detail']}", "t": time.time()})
             return
         log(f"HEADS-UP: {title} — {detail}")
-        self.ui.show("notice", title, detail)          # pill only, never spoken (user choice)
-        self.ui.linger(None)                           # stays until you move the mouse, click or type
+        self.keep_notice(title, detail, "heads-up")
+        self.notice_card(title, detail)                # pill only, never spoken (user choice)
+        self.notice_hold_key = ""
         self.ui.chat_add({"role": "note", "text": f"Heads-up · {title}: {detail}", "t": time.time()})
 
     def run(self):
         self.screen, self.lock_poll = ScreenWatcher(), 0.0
+        self.ui.is_away = lambda: not self.screen.awake()
+        self.ui.set_clipboard = set_clipboard
         self.locked_since, self.lock_slept = 0.0, False
         try:
             from headsup import HeadsUps

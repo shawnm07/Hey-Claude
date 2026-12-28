@@ -223,6 +223,26 @@ battery even while charging (wake word off, speech on the CPU).
     minutes before they start; timed tasks an hour before they're due; today's
     all-day tasks in the morning and tomorrow's in the evening. A separate
     read-only session checks the calendar and task connectors every hour.
+    **Notices from other programs** (added 2026-12-28): other scripts on this
+    PC show their messages on the pill too, by dropping a small .json file
+    (title, detail, optional key / ttl) in the hey-claude `notices`
+    folder. They wait while you're busy or the screen is locked or off, and
+    appear as a grey line in the chat. If you
+    aren't running, or `script_notices` is false, the sender uses a Windows
+    notification after 20 s.
+    **When a heads-up or notice goes away:** never while the user isn't
+    touching anything, so it's still there when they come back; a click
+    outside it closes it; otherwise it goes after `notice_seconds` of them
+    using the PC. With the mouse on it, it stays (and the time starts over
+    after) and shows a copy button and an x to close it now. Several wait
+    their turn.
+    **Notifications panel:** everything the pill showed (heads-ups, notices,
+    the muted card), and what came in while the screen was locked, is kept
+    for `notice_history_days` in the chat window's Notifications panel: the
+    bell in the header (a dot = unread), or "show my notifications" (instant).
+    It has search, copy, remove and Clear all. The data is `notices-log.jsonl` in the
+    hey-claude folder (one JSON per line: t, title, detail, kind); read it when
+    the user asks what a past notification said.
     Muted-audio card (`mute_watch.py`): when sound starts playing (1.5 s or
     more) while the laptop is muted or at 0%, the pill shows "Device is
     muted" with Unmute and Dismiss buttons (a toast in the chat while it's
@@ -272,7 +292,9 @@ You may change these with the Edit tool, then confirm in one sentence:
   `chat_font_size` (11-22), `chat_window` (`web` / `classic`; restart),
   `chat_hud` (true/false; takes effect after a restart), `voice_match`,
   `voice_match_threshold` (0.2-0.8), `heads_up`, `heads_up_check_minutes`
-  (15-720), `heads_up_battery_percent` (5-50), `duck_while_listening`,
+  (15-720), `heads_up_battery_percent` (5-50), `script_notices` (true/false:
+    other programs' notices on the pill), `notice_seconds` (2-60),
+    `notice_history_days` (1-365), `duck_while_listening`,
   `mute_alert` (true/false), `sleep_after_lock_minutes` (0-120; sleeps the laptop that long after the
   screen locks, once per lock; 0 = off).
 - **`instructions.md`**: standing instructions about tone and habits.

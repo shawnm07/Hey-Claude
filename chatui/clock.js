@@ -36,6 +36,7 @@
 
   // ---------------------------------------------------------------- open / close
   function open(tab) {
+    if (window.NOTICES && NOTICES.isOpen()) NOTICES.close();
     if (tab) setTab(tab);
     if (!C.open) {
       C.open = true; main.classList.add("clock-open"); $("#btn-clock").classList.add("on");

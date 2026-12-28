@@ -260,6 +260,23 @@ class Api:
             log(f"clock_op {op!r} failed: {e!r}")
             return {"ok": False, "error": str(e)}
 
+    # ---- the notifications panel (history in notices-log.jsonl, see notices.py)
+    def notices_get(self):
+        try:
+            import notices
+            return notices.snapshot()
+        except Exception as e:
+            log(f"notices_get failed: {e!r}")
+            return {"error": str(e)}
+
+    def notices_op(self, op, item_id=None):
+        try:
+            import notices
+            return notices.op(op, item_id)
+        except Exception as e:
+            log(f"notices_op {op!r} failed: {e!r}")
+            return {"ok": False, "error": str(e)}
+
     def load_chat(self, name):
         try:
             f = CONV_DIR / Path(name).name

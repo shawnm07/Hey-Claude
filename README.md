@@ -238,9 +238,22 @@ On its own, the pill (never the voice) shows a heads-up for:
 - **all-day tasks due today**, in the morning, and those **due tomorrow**, in the evening
 
 Low battery is checked locally. Calendar and TickTick are read once an hour by a small, read-only Sonnet session
-(no built-in tools, JSON answers only), and only while the screen is on. Heads-ups wait for a quiet moment, then stay
-until you move the mouse or type. They're configurable in `settings.json`: `heads_up`, `heads_up_check_minutes`,
+(no built-in tools, JSON answers only), and only while the screen is on. Heads-ups wait for a quiet moment. They're configurable in `settings.json`: `heads_up`, `heads_up_check_minutes`,
 `heads_up_battery_percent`.
+
+**Notices from your own scripts:** any program on the PC can show a message on the pill by putting a small `.json` file
+in the `notices` folder: `{"title": "...", "detail": "..."}`, plus optional `key` (a newer notice with the same key
+replaces it) and `ttl` (seconds it stays worth showing). Write it under
+another name and rename it to `.json`, so it's never read half-written. Hey Claude deletes the file when it takes it; if
+it's still there after about 20 seconds, show the message another way. Settings: `script_notices`, `notice_seconds`.
+
+**When one goes away:** a heads-up or notice stays as long as you aren't touching anything, so it's still there when you come
+back. A click outside it closes it; otherwise it goes after `notice_seconds` (6) of you using the PC. Hover over it to keep
+it (the time starts over when you leave) and to get two buttons: copy its text, and an × that closes it right away.
+
+**Notifications panel:** the bell in the chat window (or *"show my notifications"*) lists everything the pill showed, plus
+what came in while the screen was locked, grouped by day, with search, copy, remove and Clear all. A dot means something new. It's
+kept for `notice_history_days` (30) in `notices-log.jsonl`, on this computer only.
 
 **Muted-audio card** (`mute_watch.py`): when an app starts playing sound (for at least 1.5 seconds) while the laptop
 is muted or at 0%, the pill drops a "Device is muted" card naming the app, with **Unmute** and **Dismiss** buttons
@@ -434,6 +447,8 @@ to the exact change: it backs up first, restarts itself, and rolls back automati
 | `heads_up` | true | true / false | Pill heads-ups |
 | `heads_up_check_minutes` | 60 | 15 – 720 | How often the calendar and tasks are checked |
 | `heads_up_battery_percent` | 20 | 5 – 50 | Low-battery heads-up level |
+| `script_notices` / `notice_seconds` | true / 6 | true / false / 2 – 60 | Other programs' notices on the pill, and how long heads-ups and notices stay once you're using the PC |
+| `notice_history_days` | 30 | 1 – 365 | How long the Notifications panel keeps them |
 | `mute_alert` | true | true / false | "Device is muted" card |
 | `sleep_after_lock_minutes` | 10 | 0 – 120 | Puts the laptop to sleep this long after the screen locks (0 = off) |
 | `duck_while_listening` | true | true / false | Turn the volume down while it listens |
@@ -492,6 +507,8 @@ A few details that took some figuring out:
 | `vocab.py` | The personal voice dictionary: harvesting, ranking, context-aware priming, corrections, spoken code |
 | `voiceid.py` | Voice match: Kaldi-style filterbank + WeSpeaker embeddings, enrollment, adaptation |
 | `headsup.py` | Proactive heads-ups: battery, calendar events, due tasks |
+| `shapes.py` | Smooth dot, icons and buttons for the pill |
+| `notices.py`, `chatui/notices.js` | The notification history and its panel in the chat window |
 | `mute_watch.py` | "Device is muted" card with Unmute when sound plays while muted |
 | `audioduck.py` | Turns the laptop's volume down while listening, restores it exactly (crash-safe) |
 | `skills-examples/` | Sample skills, copied to `workspace/skills/` on first run |
@@ -510,7 +527,7 @@ A few details that took some figuring out:
 | `requirements.txt`, `requirements-gpu.txt` | Python packages; the GPU file adds the CUDA libraries (cuBLAS, cuDNN) |
 | `CLAUDE.example.md` | Rules for developing this repo with Claude Code. Copy it to `CLAUDE.md` (git-ignored), which Claude Code loads. |
 
-Created at run time and git-ignored: `models/`, `voice/` (downloads), `backups/` (self-edit backups), `sounds/`,
+Created at run time and git-ignored: `models/`, `voice/` (downloads), `backups/` (self-edit backups), `sounds/`, `notices/`,
 and the working folders of its helper sessions (`quick/`, `triage/`, `headsup/`, `watchdog/`).
 
 ## Privacy

@@ -545,6 +545,7 @@
           applyTheme(msg.theme); setUsage(msg.usage); setPick(msg.pick); S.mic = msg.mic || null;
           S.speaking = !!msg.speaking; setNet(msg.net !== false, msg.queued);
           renderAll(); setStatus(msg.status);
+          if (window.NOTICES) NOTICES.load();
           break;
         case "add": addMsg(msg.msg); break;
         case "load":                                   // an older chat was picked back up
@@ -571,8 +572,9 @@
         case "theme": applyTheme(msg.theme); break;
         case "pick": setPick(msg.pick); break;
         case "labels": Object.assign(LABELS, msg.labels || {}); setPick(S.pick); break;
-        case "focus": if ((!S.status || S.status.state !== "listen") && !(window.CLOCK && CLOCK.isOpen())) inp.focus(); break;
+        case "focus": if ((!S.status || S.status.state !== "listen") && !(window.CLOCK && CLOCK.isOpen()) && !(window.NOTICES && NOTICES.isOpen())) inp.focus(); break;
         case "clock": if (window.CLOCK) CLOCK.open(msg.tab); break;
+        case "notices": if (window.NOTICES) (msg.open ? NOTICES.open() : NOTICES.load()); break;
       }
     },
   });
@@ -594,6 +596,7 @@
     if (e.key === "Escape") {
       if (document.querySelector(".menu.show")) closeMenus();
       else if (window.CLOCK && CLOCK.isOpen()) CLOCK.close();
+      else if (window.NOTICES && NOTICES.isOpen()) NOTICES.close();
       else if ($("#listen").classList.contains("show")) call("action", ["cancel"]);
       else call("hide");
     } else if (e.ctrlKey && (e.key === "n" || e.key === "N")) { e.preventDefault(); call("action", ["new"]); }

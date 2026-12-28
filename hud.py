@@ -36,6 +36,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
 
+from shapes import CHECK, COPY, CROSS, Shapes
+
 # A private user32 handle so these signatures never clash with hey_claude.py's
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -211,6 +213,38 @@ def _last_input():
     return li.dwTime
 
 
+class NoticeTimer:
+    """When a notice on the pill goes away: never by itself while you aren't touching anything, so
+    it's still there when you come back; a click outside it closes it; otherwise it goes after `secs` of you using
+    the PC. Being away (locked, screen off, or AWAY_S without input) starts that time over, and the click or key
+    that brings you back doesn't count as closing it."""
+    AWAY_S, TOUCH_S, GRACE_S = 30.0, 2.0, 0.8
+
+    def __init__(self, secs, now, tick, idle_s):
+        self.secs = self.left = float(secs)
+        self.t = self.back = now
+        self.tick, self.touched = tick, now - idle_s
+
+    def step(self, now, tick, locked, click, inside) -> bool:
+        """Once per frame -> True = close it. tick = last input time, click = a mouse button just went down."""
+        dt, self.t = min(0.25, max(0.0, now - self.t)), now
+        if locked:
+            self.tick, self.touched = tick, now - self.AWAY_S - 1
+            return False
+        if tick != self.tick:
+            if now - self.touched > self.AWAY_S:       # you're back: the full time again
+                self.left, self.back = self.secs, now
+            self.tick, self.touched = tick, now
+        if inside:
+            self.left = self.secs                      # reading it: never closes, and the full time again after
+            return False
+        if click and now - self.back >= self.GRACE_S:
+            return True
+        if now - self.touched <= self.TOUCH_S:
+            self.left -= dt
+        return self.left <= 0
+
+
 def _down(vk) -> bool:
     return bool(_u32.GetAsyncKeyState(vk) & 0x8000)
 
@@ -324,7 +358,7 @@ class Hud:
               "notice": "#f5a524", "ring": "#d97757", "mute": "#f5a524"}
     PULSING = {"listen", "think", "act", "ring"}
     STATUS_PULSING = {"listen", "think", "act"}     # listener states that take the pill over from a ring card
-    ALPHA = 0.97
+    ALPHA = 1.0                                       # solid: anything showing through looks blurry
 
     def __init__(self, log=print, chatlog=None):
         self.log, self.chatlog = log, chatlog
@@ -344,6 +378,8 @@ class Hud:
         self.f_head, self.f_empty = F("Segoe UI Semibold", 12), F("Segoe UI Semibold", 15)
         self.f_icon, self.f_icon_s, self.f_icon_m = F(icons, 11), F(icons, 8), F(icons, 10)
         self.lh = self.f_msg.metrics("linespace")
+        self.shapes = Shapes(self.root, self.BG)       # smooth dot, icons and buttons for the pill
+        self.f_btn = F("Segoe UI Semibold", 10)
 
         w = self.win = tk.Toplevel(self.root)
         w.overrideredirect(True); w.attributes("-topmost", True); w.attributes("-alpha", 0.0)
@@ -388,12 +424,16 @@ class Hud:
         self.civ_t, self.civ = 0.0, False              # cache for _chat_in_view
         self.civ_check_t = 0.0
         self.hide_at, self.lingering, self.linger_start = None, False, 0.0
+        self.notice, self.btn_was_down = None, False   # NoticeTimer while a notice is on the pill
+        self.set_clipboard = None                      # set by the listener: text -> bool
+        self.is_away = lambda: False                   # set by the listener: locked or the screen is off
         self.esc_was_down, self.f20_poll, self.f20_was = False, False, (False, 0.0)
         self.listening, self.listen_text, self.chip_kind = False, "", None
         self.speaking_now, self.mic_reason, self.menu_open = False, None, False
         self.net_ok, self.net_queued = True, 0           # offline status, shown on the pill (E3)
         self.clock, self.ring_shown, self.ring_sig, self.ring_toasted = None, False, None, False   # clock_engine
         self.chip_sig, self.clock_view, self.clock_t = None, None, 0.0
+        self.notices_open = False                      # the notifications panel is showing in the chat window
         self.indicator, self.toast_until, self.inp_focused = None, 0.0, False
         self.msgs, self.blocks, self.content_h, self.view_h = [], [], 0, max(1, self.CH // 2)
         self.sy = self.sy_target = 0.0
@@ -427,6 +467,14 @@ class Hud:
     def hide(self):
         self.q.put(("hide",))
 
+    def notice_card(self, title, detail, seconds):
+        """A notification: see NoticeTimer for when it goes away."""
+        self.q.put(("notice_card", title, detail, seconds))
+
+    @property
+    def notice_up(self) -> bool:
+        return self.mode == "pill" and self.visible and self.notice is not None
+
     def hide_after(self, seconds):
         self.q.put(("hide_after", seconds))
 
@@ -455,6 +503,13 @@ class Hud:
 
     def mute_card(self, on: bool, title="", detail=""):
         """From any thread (mute_watch.py): show / take away the "Device is muted" card with Unmute / Dismiss."""
+        if on:
+            try:
+                import notices
+                notices.add(title, detail.replace(" Unmute?", ""), "muted")
+                self.notice_logged()
+            except Exception as e:
+                self.log(f"Notification history: {e!r}")
         self.q.put(("mute_card", bool(on), title, detail))
 
     def quit(self):
@@ -489,6 +544,14 @@ class Hud:
         """clock_engine.ClockEngine (Tk thread): the ring card and the running-timer chips come from it."""
         self.clock = engine
 
+    def notice_logged(self):
+        """From any thread: the notification history changed (the bell's unread dot, the open panel)."""
+        self.q.put(("notices", False))
+
+    def open_notices_async(self):
+        """From any thread: open the notifications panel in the chat window."""
+        self.q.put(("notices", True))
+
     def open_clock_async(self, tab="timers"):
         """From any thread: open the timers / alarms / stopwatch panel."""
         self.q.put(("open_clock", tab))
@@ -511,6 +574,9 @@ class Hud:
         if a and a[0] == "clock_view":                 # the timers panel opened / closed (state awareness)
             self.clock_view = (a[1] if len(a) > 1 else None) or None
             return
+        if a and a[0] == "notices_view":
+            self.notices_open = bool(len(a) > 1 and a[1])
+            return
         if a and a[0] == "send" and len(a) > 1:
             self.q.put(("add_local", {"role": "user", "text": a[1], "source": "typed", "t": time.time()}))
         self._act(a[0] if len(a) == 1 else a)          # one-word actions as plain strings (stop/restart fast paths)
@@ -522,59 +588,124 @@ class Hud:
 
     # ============================================================ building: pill + preview
     def _build_pill(self):
-        fr = self.pill_fr = tk.Frame(self.win, bg=self.BG, padx=20, pady=13)
-        self.dot = tk.Canvas(fr, width=18, height=18, bg=self.BG, highlightthickness=0)
-        self.dot.grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, 13), pady=(3, 0))
-        self.dot_id = self.dot.create_oval(3, 3, 15, 15, fill=self.COLORS["listen"], outline="")
-        self.title = tk.Label(fr, font=("Segoe UI Semibold", 12), fg=self.FG, bg=self.BG, anchor="w")
+        px = self.px
+        fr = self.pill_fr = tk.Frame(self.win, bg=self.BG, padx=px(16), pady=px(12))
+        self.dot_size = px(12)
+        self.dot = tk.Label(fr, bg=self.BG, bd=0, padx=0, pady=0, highlightthickness=0)
+        self.dot.grid(row=0, column=0, padx=(0, px(10)), pady=(px(3), 0))   # level with the middle of the title's letters
+        self.dot_color = self.COLORS["listen"]
+        self._dot_draw()
+        self.title = tk.Label(fr, font=("Segoe UI Semibold", 12), fg=self.FG, bg=self.BG, anchor="w", bd=0, padx=0, pady=0)
         self.title.grid(row=0, column=1, sticky="w")
-        self.detail = tk.Label(fr, font=("Segoe UI", 11), fg=self.SUB, bg=self.BG, anchor="w",
-                               justify="left", wraplength=600)
-        self.detail.grid(row=1, column=1, sticky="w")
-        fr.grid_columnconfigure(1, minsize=330, weight=1)
+        self.detail = tk.Label(fr, font=("Segoe UI", 11), fg=self.SUB, bg=self.BG, anchor="w", bd=0, padx=0, pady=0,
+                               justify="left", wraplength=px(360))
+        self.detail.grid(row=1, column=1, columnspan=2, sticky="w", pady=(px(3), 0))
+        fr.grid_columnconfigure(1, minsize=px(190), weight=1)
         self.btns = tk.Frame(fr, bg=self.BG)
-        self.btns.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(14, 0))
-        for text, color, action in (("✓", "#34d399", "finish"), ("✕", "#f87171", "cancel")):
-            b = tk.Label(self.btns, text=text, font=("Segoe UI Symbol", 13, "bold"), fg=color, bg="#27272a",
-                         width=2, cursor="hand2", padx=4, pady=1)
-            b.pack(side="left", padx=(0, 6))
-            b.bind("<Enter>", lambda e, b=b: b.config(bg="#3f3f46"))
-            b.bind("<Leave>", lambda e, b=b: b.config(bg="#27272a"))
-            b.bind("<Button-1>", lambda e, a=action: (self._act(a), "break")[1])
+        self.btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(px(12), 0))
+        for strokes, color, action in ((CHECK, "#34d399", "finish"), (CROSS, "#f87171", "cancel")):
+            self._pill_icon(self.btns, px(28), strokes, color, "#27272a", "#3f3f46",
+                           "<Button-1>", lambda a=action: self._act(a)).pack(side="left", padx=(0 if action == "finish" else px(6), 0))
         self.btns.grid_remove()
-        # the ring card's buttons (flat labels: crisp at any scale)
+        # copy and x on a notice (their place is kept; they only show while the mouse is on the pill)
+        self.notice_btns = tk.Frame(fr, bg=self.BG)
+        self.notice_btns.grid(row=0, column=2, sticky="e", padx=(px(12), 0), pady=(px(2), 0))
+        self.notice_copy, self.notice_x = (tk.Label(self.notice_btns, bg=self.BG, bd=0, padx=0, pady=0,
+                                                    highlightthickness=0, cursor="hand2") for _ in range(2))
+        self.notice_copy.pack(side="left", padx=(0, px(4)))
+        self.notice_x.pack(side="left")
+        self.copied_until, self.nb_shown = 0.0, False
+        for b, fn in ((self.notice_copy, self._notice_copy), (self.notice_x, lambda: self._pill_hide(force=True))):
+            b.hot = False
+            b.bind("<Enter>", lambda e, b=b: (setattr(b, "hot", True), self._nb_draw()))
+            b.bind("<Leave>", lambda e, b=b: (setattr(b, "hot", False), self._nb_draw()))
+            b.bind("<ButtonRelease-1>", lambda e, fn=fn: (fn(), "break")[1])
+        self._nb_draw(False)
+        self.notice_btns.grid_remove()
+        # the ring card's buttons (rounded, drawn at the screen's real size)
         self.f_title_n, self.f_ring = ("Segoe UI Semibold", 12), ("Segoe UI Semibold", 22)
         self.ring_row = tk.Frame(fr, bg=self.BG)
-        self.ring_row.grid(row=2, column=1, columnspan=2, sticky="w", pady=(12, 0))
+        self.ring_row.grid(row=2, column=1, columnspan=2, sticky="w", pady=(px(12), 0))
         self.ring_main = self._flat_btn(self.ring_row, "Dismiss", lambda: self._ring_btn("dismiss"), primary=True)
         self.ring_main.pack(side="left")
         self.ring_more = self._flat_btn(self.ring_row, "", lambda: self._ring_btn("more"))
-        self.ring_more.pack(side="left", padx=(8, 0))
+        self.ring_more.pack(side="left", padx=(px(8), 0))
         self.ring_row.grid_remove()
         # the muted-audio card's buttons (mute_watch.py: sound is playing while the device is muted)
         self.mute_row = tk.Frame(fr, bg=self.BG)
-        self.mute_row.grid(row=2, column=1, columnspan=2, sticky="w", pady=(12, 0))
+        self.mute_row.grid(row=2, column=1, columnspan=2, sticky="w", pady=(px(12), 0))
         self._flat_btn(self.mute_row, "Unmute", lambda: self._mute_btn("unmute"), primary=True).pack(side="left")
-        self._flat_btn(self.mute_row, "Dismiss", lambda: self._mute_btn("dismiss")).pack(side="left", padx=(8, 0))
+        self._flat_btn(self.mute_row, "Dismiss", lambda: self._mute_btn("dismiss")).pack(side="left", padx=(px(8), 0))
         self.mute_row.grid_remove()
         self.mute_toasted = False
         # running timers / alarms / stopwatch on the dropped idle pill
         self.chip_row = tk.Frame(fr, bg=self.BG)
-        self.chip_row.grid(row=3, column=1, columnspan=2, sticky="w", pady=(10, 0))
+        self.chip_row.grid(row=3, column=1, columnspan=2, sticky="w", pady=(px(10), 0))
         self.chip_row.grid_remove()
         self.chip_lbls = []
         for widget in (fr, self.title, self.detail, self.dot):
             self._bind_pill(widget)
             widget.configure(cursor="hand2")
 
-    def _flat_btn(self, parent, text, fn, primary=False):
-        bg, hv = ("#d97757", "#e48a6c") if primary else ("#27272a", "#3f3f46")
-        b = tk.Label(parent, text=text, font=("Segoe UI Semibold", 10), fg="#1b1209" if primary else self.FG, bg=bg,
-                     cursor="hand2", padx=16, pady=5)
-        b.bind("<Enter>", lambda e: b.config(bg=hv))
-        b.bind("<Leave>", lambda e: b.config(bg=bg))
-        b.bind("<ButtonRelease-1>", lambda e: (fn(), "break")[1])
+    def _dot_draw(self, r=3.9):
+        """The status dot, r in unscaled pixels (in quarter steps: _tick pulses it, and each size is kept)."""
+        self.dot_r = r
+        self.dot.config(image=self.shapes.dot(self.dot_size, round(r * self.S * 4) / 4, self.dot_color))
+
+    def _nb_draw(self, shown=None):
+        """Copy and x on a notice: empty until the mouse is on the pill, lit while it's on the button itself; copy
+        is a green check for a moment after it worked."""
+        self.nb_shown = self.nb_shown if shown is None else shown
+        for b, strokes in ((self.notice_copy, COPY), (self.notice_x, CROSS)):
+            color = (self.FG if b.hot else self.SUB) if self.nb_shown else None
+            if b is self.notice_copy and self.copied_until:
+                strokes, color = CHECK, self.nb_shown and "#34d399" or None
+            b.config(image=self.shapes.icon(self.px(20), strokes, color, 1.3 * self.S,
+                                            "#34343b" if self.nb_shown and b.hot else None))
+
+    def _notice_copy(self):
+        text = "\n".join(t for t in (self.title.cget("text"), self.detail.cget("text")) if t)
+        try:
+            if not (self.set_clipboard and self.set_clipboard(text)):
+                self.root.clipboard_clear(); self.root.clipboard_append(text)
+        except Exception as e:
+            self.log(f"HUD: couldn't copy the notice ({e!r}).")
+            return
+        self.copied_until = time.time() + 1.2
+        self._nb_draw()
+
+    def _pill_icon(self, parent, size, strokes, color, bg, hover, event, fn):
+        img = lambda c: self.shapes.icon(size, strokes, color, 1.9 * self.S, c)
+        b = tk.Label(parent, image=img(bg), bg=self.BG, bd=0, padx=0, pady=0, highlightthickness=0, cursor="hand2")
+        b.bind("<Enter>", lambda e: b.config(image=img(hover)))
+        b.bind("<Leave>", lambda e: b.config(image=img(bg)))
+        b.bind(event, lambda e: (fn(), "break")[1])
         return b
+
+    def _round_btn(self, parent, text, fn, font, bg, hover, fg, padx, pady):
+        """A rounded button: the box is an image under the label's text. _btn_text changes the text."""
+        b = tk.Label(parent, font=font, fg=fg, bg=self.BG, compound="center", bd=0, padx=0, pady=0,
+                     highlightthickness=0, cursor="hand2")
+        b.look = [bg, font, padx, pady]
+
+        def paint(c):
+            b.look[0] = c
+            self._btn_text(b, b.cget("text"))
+        b.bind("<Enter>", lambda e: paint(hover))
+        b.bind("<Leave>", lambda e: paint(bg))
+        b.bind("<ButtonRelease-1>", lambda e: (fn(), "break")[1])
+        self._btn_text(b, text)
+        return b
+
+    def _btn_text(self, b, text):
+        bg, font, padx, pady = b.look
+        h = font.metrics("linespace") + 2 * pady
+        b.config(text=text, image=self.shapes.box(max(h, font.measure(text) + 2 * padx), h, self.px(8), bg))
+
+    def _flat_btn(self, parent, text, fn, primary=False):
+        bg, hv = ("#d97757", "#e48a6c") if primary else ("#2f2f35", "#3f3f46")
+        return self._round_btn(parent, text, fn, self.f_btn, bg, hv, "#1b1209" if primary else self.FG,
+                               self.px(14), self.px(5))
 
     def _bind_pill(self, widget):
         """Click = open the chat; press and drag = move the pill."""
@@ -584,12 +715,12 @@ class Hud:
 
     def _build_preview(self):
         p = self.prev_fr = tk.Frame(self.win, bg=self.BG, cursor="hand2")
-        tk.Frame(p, bg=self.BORDER, height=1).pack(fill="x", padx=16)
+        tk.Frame(p, bg=self.BORDER, height=1).pack(fill="x", padx=self.px(16))
         self.prev_rows = tk.Frame(p, bg=self.BG, cursor="hand2")
-        self.prev_rows.pack(fill="x", padx=20, pady=(10, 2))
+        self.prev_rows.pack(fill="x", padx=self.px(16), pady=(self.px(10), self.px(2)))
         self.prev_foot = tk.Label(p, text="Click to open the chat  ·  F20", font=self.f_meta, fg=self.MUTED,
                                   bg=self.BG, cursor="hand2")
-        self.prev_foot.pack(pady=(4, 12))
+        self.prev_foot.pack(pady=(self.px(2), self.px(10)))
         for wdg in (p, self.prev_rows, self.prev_foot):
             self._bind_pill(wdg)
 
@@ -598,7 +729,7 @@ class Hud:
             c.destroy()
         self.prev_foot.config(text=self._peek_sub(), fg=self.MUTED if self.net_ok else self.COLORS["notice"])
         last = [m for m in self.msgs if m.get("role") in ("user", "assistant")][-3:]
-        wrap = max(120, width - 40 - self.px(56))
+        wrap = max(120, width - 2 * self.px(16) - self.px(56))
         avg = max(1.0, self.f_small.measure("abcdefghijklmnopqrstuvwxyz ") / 27)
         limit = max(20, int(2 * wrap / avg) - 4)
         if not last:
@@ -1613,24 +1744,29 @@ class Hud:
         self.visible = False
         self._taskbar(False)
         self.mode, self.peek, self.expanded = "hidden", False, False
-        self.hide_at, self.lingering = None, False
+        self.hide_at, self.lingering, self.notice = None, False, None
         self.pill_pos = self.chat_pos = None           # next time: back in the middle
         self.pill_fr.place_forget(); self.prev_fr.place_forget(); self.chat_fr.place_forget()
         self._apply_geo((-20000, -20000, 10, 10), 0.0)
 
     # ============================================================ pill
     def _pill_config(self, state, title, detail):
-        self.dot.itemconfig(self.dot_id, fill=self.COLORS.get(state, self.SUB))
-        self.dot.coords(self.dot_id, 3, 3, 15, 15)
+        self.dot_color = self.COLORS.get(state, self.SUB)
+        self._dot_draw()
         self.title.config(text=title)
         detail = (detail or "").strip()
         self.detail.config(text=detail)               # never shortened: it must match what's spoken
+        self.detail.grid_configure(columnspan=1 if state == "listen" else 2)   # this shows it, so before hiding it
         self.detail.grid() if detail else self.detail.grid_remove()
         self.btns.grid() if state == "listen" else self.btns.grid_remove()
         self.title.config(font=self.f_ring if state == "ring" else self.f_title_n)
         self.ring_row.grid() if state == "ring" else self.ring_row.grid_remove()
         self.mute_row.grid() if state == "mute" else self.mute_row.grid_remove()
         self._chips_hide()                             # the dropped idle pill adds them back (_chips_update)
+        self.notice = None                             # notice_card sets it again
+        self.copied_until = 0.0
+        self._nb_draw(False)
+        self.notice_btns.grid() if state == "notice" else self.notice_btns.grid_remove()
         self.pill_state = state
 
     def _pill_target(self):
@@ -1822,9 +1958,9 @@ class Hud:
                 self.hide_at, self.lingering = None, False
                 self.prev_fr.place_forget()
                 self._pill_config("ring", card[0], card[1])
-                self.ring_more.config(text=card[2] or "")
+                self._btn_text(self.ring_more, card[2] or "")
                 if card[2]:
-                    self.ring_more.pack(side="left", padx=(8, 0))
+                    self.ring_more.pack(side="left", padx=(self.px(8), 0))
                 else:
                     self.ring_more.pack_forget()
                 self._pill_show()
@@ -1856,12 +1992,9 @@ class Hud:
                 lbl.destroy()
             self.chip_lbls = []
             for tab, text in chips:
-                lbl = tk.Label(self.chip_row, text=text, font=self.f_small, fg=self.FG, bg="#27272a", cursor="hand2",
-                               padx=9, pady=3)
-                lbl.pack(side="left", padx=(0, 6))
-                lbl.bind("<Enter>", lambda e, b=lbl: b.config(bg="#3f3f46"))
-                lbl.bind("<Leave>", lambda e, b=lbl: b.config(bg="#27272a"))
-                lbl.bind("<ButtonRelease-1>", lambda e, t=tab: (self._chip_click(t), "break")[1])
+                lbl = self._round_btn(self.chip_row, text, lambda t=tab: self._chip_click(t), self.f_small,
+                                      "#2a2a30", "#3f3f46", self.FG, self.px(9), self.px(3))
+                lbl.pack(side="left", padx=(0, self.px(6)))
                 self.chip_lbls.append(lbl)
             self.chip_row.grid() if chips else self.chip_row.grid_remove()
             if self.mode == "pill" and self.visible:
@@ -1869,7 +2002,7 @@ class Hud:
         else:
             for lbl, (tab, text) in zip(self.chip_lbls, chips):
                 if lbl.cget("text") != text:
-                    lbl.config(text=text)
+                    self._btn_text(lbl, text)
 
     def _chips_hide(self):
         if self.chip_sig:
@@ -2076,6 +2209,15 @@ class Hud:
                 self.clock_t = 0.0                     # still ringing: back to the ring card, not away
             elif self.mode == "pill" and not self.peek:
                 self._pill_hide()
+        elif kind == "notice_card":
+            title, detail, secs = msg[1:]
+            self._handle(("show", "notice", title, detail, None, None))
+            self.status = None
+            if self.mode == "pill" and self.pill_state == "notice" and self.title.cget("text") == title:
+                self.expanded = False
+                now, tick = time.time(), _last_input()
+                idle = ((ctypes.windll.kernel32.GetTickCount() - tick) & 0xFFFFFFFF) / 1000
+                self.notice, self.btn_was_down = NoticeTimer(secs, now, tick, idle), _down(0x01) or _down(0x02)
         elif kind == "hide_after":
             if self.mode == "pill" and not self.peek:
                 self.hide_at = time.time() + msg[1]
@@ -2152,6 +2294,15 @@ class Hud:
             self.open_chat()
         elif kind == "open_clock":
             self.open_clock(msg[1])
+        elif kind == "notices":
+            if self.web_ok:
+                if msg[1]:
+                    if self.mode == "pill" and not self.ring_shown:
+                        self._pill_handoff()
+                    self.web.show()
+                self.web.send({"t": "notices", "open": bool(msg[1])})
+            elif msg[1]:
+                self._handle(("toast", "The notifications panel needs the chat window.", 6.0))
         elif kind == "mute_card":
             self._mute_card(msg[1], msg[2], msg[3])
         elif kind == "quit":
@@ -2237,8 +2388,7 @@ class Hud:
             if self.f20_poll:
                 self._poll_f20(now)
             if self.mode == "pill" and getattr(self, "pill_state", "") in self.PULSING:
-                r = 4.4 + 1.8 * math.sin(now * 8.3)
-                self.dot.coords(self.dot_id, 9 - r, 9 - r, 9 + r, 9 + r)
+                self._dot_draw(3.9 + 1.1 * math.sin(now * 8.3))
                 busy = True
         except Exception as e:
             if now - self.err_t > 5:
@@ -2319,6 +2469,16 @@ class Hud:
                     self.out_t0 = None
                     self._pill_hide()
                     return
+        if self.notice is not None and not self.peek:  # a notice: its own rules (NoticeTimer)
+            down = _down(0x01) or _down(0x02)
+            click, self.btn_was_down = down and not self.btn_was_down, down
+            if inside != self.nb_shown or (self.copied_until and now >= self.copied_until):
+                if now >= self.copied_until:
+                    self.copied_until = 0.0
+                self._nb_draw(inside)
+            if self.notice.step(now, _last_input(), self.is_away(), click, inside):
+                self._pill_hide()
+            return
         # hover: show the latest messages under the pill
         if inside:
             self.leave_t0 = None

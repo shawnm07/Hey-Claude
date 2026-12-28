@@ -18,6 +18,7 @@
       <button class="ib" id="btn-side" title="Previous chats"><svg><use href="#i-side"/></svg></button>
       <div id="title"><div class="name">Hey Claude</div><div id="status"><i class="dot"></i><span>Ready</span></div></div>
       <div id="usage" class="hidden" title=""><div class="bar"><i></i></div><span></span></div>
+      <button class="ib" id="btn-notices" title="Notifications"><svg><use href="#i-bell"/></svg></button>
       <button class="ib" id="btn-clock" title="Timers, alarms and stopwatch"><svg><use href="#i-clock"/></svg></button>
       <button class="ib" id="btn-new" title="New conversation"><svg><use href="#i-new"/></svg></button>
       <button class="ib" id="btn-menu" title="More"><svg><use href="#i-more"/></svg></button>
@@ -67,6 +68,13 @@
         <div id="sw-laps"></div>
       </section>
     </div>
+    <div id="noticep">
+      <div class="ctop"><div class="nhead">Notifications</div>
+        <button class="cbtn small dim" id="n-clear">Clear all</button>
+        <button class="ib" id="n-close" title="Back to the chat (Esc)"><svg><use href="#i-x"/></svg></button></div>
+      <div class="crow"><input id="n-search" placeholder="Search notifications" autocomplete="off"></div>
+      <div class="clist" id="n-list"></div>
+    </div>
     <div id="toast"></div>
   </section>
 </div>
@@ -108,5 +116,6 @@
 <script src="md.js"></script>
 <script src="app.js"></script>
 <script src="clock.js"></script>
+<script src="notices.js"></script>
 </body>
 </html>
