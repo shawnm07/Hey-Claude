@@ -46,6 +46,7 @@ launcher/build/
 plans/
 quick/
 workspace/.restart
+workspace/.auto-locked
 workspace/.selfedit-grant
 
 # Chat window: its size/position, uploaded files, learned model names

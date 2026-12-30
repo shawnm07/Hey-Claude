@@ -450,7 +450,9 @@ to the exact change: it backs up first, restarts itself, and rolls back automati
 | `script_notices` / `notice_seconds` | true / 6 | true / false / 2 – 60 | Other programs' notices on the pill, and how long heads-ups and notices stay once you're using the PC |
 | `notice_history_days` | 30 | 1 – 365 | How long the Notifications panel keeps them |
 | `mute_alert` | true | true / false | "Device is muted" card |
-| `sleep_after_lock_minutes` | 10 | 0 – 120 | Puts the laptop to sleep this long after the screen locks (0 = off) |
+| `sleep_after_lock_minutes` | 10 | 0 – 120 | Once the laptop is really locked and has been quiet this long (no input, nothing working), it sleeps; it never hibernates by itself (0 = never sleep). While unlocked it never sleeps |
+| `stay_awake_after_auto_lock` | true | true / false | When Windows locked the laptop by itself (the screen saver ran past its sign-in limit), it stays on until you sign in; only a lock you make starts the sleep countdown |
+| `sleep_ignore_programs` | Stream Deck, Wispr Flow, Legion Toolkit | program names | Their constant background activity doesn't count as "something is working" |
 | `duck_while_listening` | true | true / false | Turn the volume down while it listens |
 | `speech_device` | auto | auto / gpu / cpu | auto: GPU when plugged in, CPU on battery |
 | `speech_words` | [] | up to 60 words, e.g. `["Priya", "Kalamazoo", "Obsidian"]` | Names and words recognition should expect |
@@ -510,6 +512,7 @@ A few details that took some figuring out:
 | `shapes.py` | Smooth dot, icons and buttons for the pill |
 | `notices.py`, `chatui/notices.js` | The notification history and its panel in the chat window |
 | `mute_watch.py` | "Device is muted" card with Unmute when sound plays while muted |
+| `activity.py` | Is it really locked, and is anything still working (processor, disk, network, graphics, Claude sessions)? |
 | `audioduck.py` | Turns the laptop's volume down while listening, restores it exactly (crash-safe) |
 | `skills-examples/` | Sample skills, copied to `workspace/skills/` on first run |
 | `relaunch.py` | Starts Hey Claude again after *Restart Hey Claude*; rolls back a self-edit that doesn't start |

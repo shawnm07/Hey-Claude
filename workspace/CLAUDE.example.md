@@ -295,8 +295,11 @@ You may change these with the Edit tool, then confirm in one sentence:
   (15-720), `heads_up_battery_percent` (5-50), `script_notices` (true/false:
     other programs' notices on the pill), `notice_seconds` (2-60),
     `notice_history_days` (1-365), `duck_while_listening`,
-  `mute_alert` (true/false), `sleep_after_lock_minutes` (0-120; sleeps the laptop that long after the
-  screen locks, once per lock; 0 = off).
+  `mute_alert` (true/false), `sleep_after_lock_minutes` (0-120; once really locked and quiet that long, with
+  nothing working, the laptop sleeps; 0 = never. It never sleeps by itself while unlocked),
+  `stay_awake_after_auto_lock` (true/false; a lock made by Windows because the screen saver ran past its
+  sign-in limit doesn't count for that: the laptop stays on until sign-in),
+  `sleep_ignore_programs` (names whose constant activity doesn't count as working).
 - **`instructions.md`**: standing instructions about tone and habits.
 - **Memory files** (see Memory).
 - **Skills** in `workspace\skills\` (see Skills): new instant commands, as

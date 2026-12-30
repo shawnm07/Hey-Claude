@@ -58,6 +58,7 @@ import numpy as np
 import sounddevice as sd
 
 from skills import normalize as normalize_cmd
+import activity
 import clock
 
 # ================================================================= settings
@@ -159,7 +160,10 @@ DEFAULT_SETTINGS = {
     "voice_match": True,           # once set up ("learn my voice"): only wake for the owner's voice
     "voice_match_threshold": 0.4,  # 0.2-0.8: higher = stricter (lowered automatically for a varied voice)
     "heads_up": True,              # pill-only heads-ups: events, due tasks, low battery
-    "sleep_after_lock_minutes": 10,  # 0-120: the laptop goes to sleep this long after the screen locks (0 = off)
+    "sleep_after_lock_minutes": 10,  # 0-120: once locked AND quiet this long, the laptop sleeps (0 = never). Never unlocked
+    "stay_awake_after_auto_lock": True,  # locked by Windows for security (screen saver ran too long), not by the user: no sleep
+    "sleep_ignore_programs": ["streamdeck.exe", "qtwebengineprocess.exe", "wispr flow.exe",    # always busy a little:
+                              "lenovo legion toolkit.exe"],    # their own activity doesn't keep a locked laptop awake
     "mute_alert": True,            # sound starts while the laptop is muted / at 0 %: a pill card with Unmute
     "heads_up_check_minutes": 60,  # how often TickTick / Calendar are checked (a Sonnet call each time)
     "heads_up_battery_percent": 20,
@@ -240,7 +244,7 @@ class Settings:
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
         for key in ("chat_hud", "voice_match", "heads_up", "duck_while_listening", "mute_alert", "personal_vocab",
-                    "code_dictation", "script_notices"):
+                    "code_dictation", "script_notices", "stay_awake_after_auto_lock"):
             if isinstance(raw.get(key), bool):
                 d[key] = raw[key]
         num("voice_match_threshold", 0.2, 0.8); num("heads_up_check_minutes", 15, 720)
@@ -250,6 +254,9 @@ class Settings:
             d["speech_device"] = str(raw["speech_device"]).lower()
         if isinstance(raw.get("speech_words"), list):
             d["speech_words"] = [str(w).strip()[:40] for w in raw["speech_words"] if str(w).strip()][:60]
+        if isinstance(raw.get("sleep_ignore_programs"), list):
+            d["sleep_ignore_programs"] = [str(w).strip().lower()[:60] for w in raw["sleep_ignore_programs"]
+                                          if str(w).strip()][:40]
         if isinstance(raw.get("speech_fixes"), dict):
             d["speech_fixes"] = {str(k).strip().lower(): str(v).strip() for k, v in raw["speech_fixes"].items()
                                  if str(k).strip() and str(v).strip()}
@@ -689,6 +696,7 @@ def set_clipboard(text: str) -> bool:
         u32.CloseClipboard()
 
 
+AUTO_LOCKED = WORKSPACE / ".auto-locked"     # exists while the laptop is locked by itself (check_lock_sleep)
 RESTART_REQUEST = WORKSPACE / ".restart"   # written by a model after editing Hey Claude's code (with the
                                            # backup folder inside): restart once the reply is done
 COPY_RE = re.compile(r"(?:copy|put|paste|save) (?:that|it|your (?:last )?(?:answer|reply|response)|the (?:answer|reply|"
@@ -941,6 +949,45 @@ def plugged_in() -> bool:
     if kernel32.GetSystemPowerStatus(ctypes.byref(s)) and s.ACLineStatus == 1 and not battery_mode():
         return True
     return user32.GetSystemMetrics(80) > 1        # SM_CMONITORS > 1: docked to a monitor
+
+
+def held_awake() -> bool:
+    """Is some program asking Windows to stay awake (a render, a download, a video, a long job)?
+    SetSuspendState ignores those requests, so anything that calls it by itself must look here first."""
+    state = ctypes.c_uint32(0)
+    try:                                              # 16 = SystemExecutionState; 1 = system, 2 = display required
+        if ctypes.WinDLL("powrprof").CallNtPowerInformation(16, None, 0, ctypes.byref(state), 4) != 0:
+            return True                               # can't tell: don't cut anything off
+    except OSError:
+        return True
+    return bool(state.value & 0x3)
+
+
+def keep_awake(on: bool):
+    """Ask Windows not to sleep. Belongs to the calling thread: main loop only. It does not survive Windows turning
+    the screen off (that starts modern standby anyway), so the power plans must keep the screen timeout at never."""
+    kernel32.SetThreadExecutionState.restype = ctypes.c_uint32
+    kernel32.SetThreadExecutionState(ctypes.c_uint32(0x80000000 | (0x1 if on else 0)))
+
+
+def go_to_sleep(lock_first=False):
+    """Real sleep (modern standby), never hibernation: on this kind of laptop that is "turn the screen off while
+    nothing holds it awake". SetSuspendState is NOT it: without S3 sleep it hibernates, whatever is running."""
+    if lock_first:                                     # "sleep" by voice: locking also releases the keep-awake holds
+        user32.LockWorkStation()
+        for _ in range(20):
+            time.sleep(0.5)
+            if activity.really_locked():
+                break
+        time.sleep(4)
+    if activity.really_locked() is not True:
+        log("Not sleeping: the laptop isn't locked.")
+        return
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    user32.FindWindowW.restype = wt.HWND
+    hwnd = user32.FindWindowW("HeyClaudeScreenWatcher", None)
+    user32.PostMessageW(wt.HWND(hwnd), 0x0112, wt.WPARAM(0xF170), wt.LPARAM(2))    # WM_SYSCOMMAND, SC_MONITORPOWER, off
 
 
 class _MonitorInfo(ctypes.Structure):
@@ -2508,7 +2555,7 @@ class LocalActions:
         if re.fullmatch(r"(what'?s|what is) (the date|today'?s date|today)|what day is (it|today)( today)?", c):
             return time.strftime("It's %A, %B %d.").replace(" 0", " ")
         if SLEEP_RE.fullmatch(c):                     # sleep right away (user choice: no question, like Hibernate)
-            threading.Timer(1.5, lambda: ctypes.WinDLL("powrprof").SetSuspendState(False, False, False)).start()
+            threading.Timer(1.5, lambda: go_to_sleep(lock_first=True)).start()
             return "[silent] Going to sleep."
         if self.open_notices and re.fullmatch(
                 r"(?:show|open|bring up|pull up|check|see|view)(?: me)? (?:my |the |all my |all )?"
@@ -3880,6 +3927,11 @@ class Listener:
             bits.append(f'last notice on the pill: "{self.last_notice[1]}"')
         if usage_text():
             bits.append("plan usage " + usage_text())
+        mins = settings()["sleep_after_lock_minutes"]
+        bits.append("never sleeps while unlocked; locked by the user: " +
+                    (f"sleeps after {mins:g} quiet min" if mins else "never sleeps") + "; locked by itself for security: " +
+                    ("stays on" if settings()["stay_awake_after_auto_lock"] else "same") +
+                    (" (it is locked that way now)" if self.auto_locked else ""))
         bits.append("speech recognition: " + self.speech.describe())
         if self.chat_pick != {"model": "auto", "effort": "auto"}:
             bits.append(f"model picked in the chat window for this conversation: {self.chat_pick['model']}, "
@@ -4408,6 +4460,59 @@ class Listener:
         rest = settings()["hud_seconds_after_reply"] - settings()["listen_after_reply_seconds"]
         self.ui.linger(None if self.open_keep else max(3.0, rest))
 
+    def check_lock_sleep(self):
+        """The rule: never sleep while unlocked; once really locked, sleep (not hibernate) after
+        [10] minutes with no key, mouse or program activity. Anything unclear counts as unlocked or busy.
+        Exception: after 30 idle minutes Windows locks it for security (screen saver at 15, sign-in needed 15 later).
+        That lock keeps the laptop on until sign-in."""
+        now = time.time()
+        if now < self.lock_check:
+            return
+        self.lock_check = now + 2
+        locked = activity.really_locked() is True
+        saver, ran = activity.screen_saver_running(), now - self.saver_since if self.saver_since else 0.0
+        if locked != self.really_locked:
+            # Windows locked it because the screen saver ran past its limit? (Win+L ends the saver long before that.)
+            # Kept in a file, so a restart of Hey Claude while locked doesn't forget it.
+            if not locked:
+                AUTO_LOCKED.unlink(missing_ok=True)
+            elif self.really_locked is False:
+                if ran >= max(30, activity.screen_saver_grace() - 15):
+                    AUTO_LOCKED.touch()
+                else:
+                    AUTO_LOCKED.unlink(missing_ok=True)
+            self.auto_locked = locked and AUTO_LOCKED.exists()
+            self.really_locked, self.quiet_since, self.lock_look = locked, now, 0.0
+            self.watcher = activity.Watcher(settings()["sleep_ignore_programs"]) if locked else None
+            self.lock_busy = ""
+            log("Unlocked: keeping the laptop awake." if not locked else
+                "Locked by itself for security: staying on." if self.auto_locked and settings()["stay_awake_after_auto_lock"]
+                else "Really locked: may sleep once nothing is running.")
+        self.saver_since = (self.saver_since or now) if saver else 0.0
+        stay = not locked or (self.auto_locked and settings()["stay_awake_after_auto_lock"])
+        if stay != self.staying:                       # also when the setting changes while locked
+            self.staying, self.quiet_since, self.lock_look = stay, now, 0.0
+            keep_awake(stay)
+        mins = settings()["sleep_after_lock_minutes"]
+        if stay or not mins or now < self.lock_look:
+            return
+        late, self.lock_look = now - self.lock_look, now + 30
+        if late > 180:                                 # just locked, or it was asleep in between: start counting now
+            self.quiet_since = now
+        busy = ("Hey Claude is working" if self.busy is not None else "") or \
+               ("a program asked Windows to stay awake" if held_awake() else "") or self.watcher.look()
+        if busy:
+            self.quiet_since = self.lock_look          # quiet can only start at the next look
+            if busy != self.lock_busy and busy != "first look":
+                log(f"Locked, staying awake: {busy}.")
+                self.lock_busy = busy
+            return
+        if min(now - self.quiet_since, activity.idle_seconds()) < mins * 60:
+            return
+        self.quiet_since = now                         # woken but still locked: another full quiet stretch first
+        log(f"Locked and quiet for {mins:g} minutes: going to sleep.")
+        threading.Thread(target=go_to_sleep, daemon=True).start()
+
     # ---- main loop
     def why_not_listening(self):
         """None if it should listen now, else the reason (battery, locked, display off)."""
@@ -4418,14 +4523,6 @@ class Listener:
             if locked != self.screen.locked:
                 log(f"Lock check: screen is {'locked' if locked else 'unlocked'}.")
                 self.screen.locked = locked
-                self.locked_since, self.lock_slept = (time.time() if locked else 0.0), False
-            mins = settings()["sleep_after_lock_minutes"]
-            if (self.screen.locked and mins and not self.lock_slept and self.locked_since
-                    and time.time() - self.locked_since >= mins * 60):
-                self.lock_slept = True                 # once per lock, so waking it doesn't re-sleep at once
-                log(f"Locked for {mins:g} minutes: going to sleep.")
-                threading.Thread(target=lambda: ctypes.WinDLL("powrprof").SetSuspendState(False, False, False),
-                                 daemon=True).start()
             kernel32.GetTickCount.restype = ctypes.c_uint32
             idle_ms = (kernel32.GetTickCount() - _last_input_tick()) & 0xFFFFFFFF
             if not self.screen.display_on and idle_ms < 5000:
@@ -4590,7 +4687,9 @@ class Listener:
         self.screen, self.lock_poll = ScreenWatcher(), 0.0
         self.ui.is_away = lambda: not self.screen.awake()
         self.ui.set_clipboard = set_clipboard
-        self.locked_since, self.lock_slept = 0.0, False
+        self.really_locked, self.watcher, self.lock_busy = None, None, ""      # check_lock_sleep()
+        self.auto_locked, self.staying, self.saver_since = False, None, 0.0
+        self.quiet_since, self.lock_look, self.lock_check = time.time(), 0.0, 0.0
         try:
             from headsup import HeadsUps
             HeadsUps(notify=lambda title, detail: self.notices.put((title, detail)), power=power_info,
@@ -4614,6 +4713,7 @@ class Listener:
             except Exception as e:
                 log(f"Mute watch unavailable: {e!r}")
         while True:
+            self.check_lock_sleep()                    # here and nowhere else: its keep-awake hold is this thread's
             reason = self.why_not_listening()
             self.wake_on = reason is None              # the wake word itself: only plugged in / docked
             why = None if (reason == "on battery" and self.on_demand_active()) else reason
